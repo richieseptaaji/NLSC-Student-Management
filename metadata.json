@@ -1,0 +1,11 @@
+{
+  "name": "School Activity & Internship Management Platform",
+  "description": "Multi-role school operations platform with configurable Program Engine, GPS & photo attendance with automatic school attendance linking, internship monitoring, teacher visits, daily reporting, incident management, and executive oversight.",
+  "requestFramePermissions": [
+    "camera",
+    "geolocation"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
