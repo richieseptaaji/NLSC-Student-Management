@@ -18,6 +18,11 @@ import { StudentFinalReportView } from './components/student/StudentFinalReportV
 import { StudentFeedbackView } from './components/student/StudentFeedbackView';
 import { StudentIncidentsView } from './components/student/StudentIncidentsView';
 
+// Common New Features (LMS, Events & Arrival Slips)
+import { LMSAssignmentsView } from './components/common/LMSAssignmentsView';
+import { EventsCalendarView } from './components/common/EventsCalendarView';
+import { StudentArrivalSlipsView } from './components/common/StudentArrivalSlipsView';
+
 // Teacher Views
 import { TeacherDashboard } from './components/teacher/TeacherDashboard';
 import { TeacherStudentsView } from './components/teacher/TeacherStudentsView';
@@ -55,6 +60,9 @@ import { AdminUsersDirectoryView } from './components/admin/AdminUsersDirectoryV
 import { AdminSchoolBrandingView } from './components/admin/AdminSchoolBrandingView';
 import { AdminSystemSettingsView } from './components/admin/AdminSystemSettingsView';
 import { AdminAuditLogsView } from './components/admin/AdminAuditLogsView';
+import { AdminMentorAssignmentView } from './components/admin/AdminMentorAssignmentView';
+import { AdminClassesManagementView } from './components/admin/AdminClassesManagementView';
+import { AdminRolesManagementView } from './components/admin/AdminRolesManagementView';
 
 const MainLayout: React.FC = () => {
   const {
@@ -91,11 +99,19 @@ const MainLayout: React.FC = () => {
       switch (activeTab) {
         case 'dashboard':
           return <StudentDashboard onNavigateTab={setActiveTab} />;
+        case 'lms':
+          return <LMSAssignmentsView />;
+        case 'events':
+          return <EventsCalendarView />;
+        case 'arrival-slips':
+          return <StudentArrivalSlipsView />;
         case 'attendance':
           return <StudentAttendanceView />;
         case 'logbook':
+        case 'daily-activities':
           return <StudentDailyActivitiesView />;
         case 'placement':
+        case 'internship':
           return <StudentPlacementView />;
         case 'final-report':
           return <StudentFinalReportView />;
@@ -113,6 +129,12 @@ const MainLayout: React.FC = () => {
       switch (activeTab) {
         case 'dashboard':
           return <TeacherDashboard onNavigateTab={setActiveTab} />;
+        case 'lms':
+          return <LMSAssignmentsView />;
+        case 'events':
+          return <EventsCalendarView />;
+        case 'arrival-slips':
+          return <StudentArrivalSlipsView />;
         case 'students':
           return <TeacherStudentsView />;
         case 'visits':
@@ -140,6 +162,7 @@ const MainLayout: React.FC = () => {
         case 'interns':
           return <HostInternsView />;
         case 'evaluation':
+        case 'feedback':
           return <HostEvaluationView />;
         case 'attendance':
           return <HostAttendanceView />;
@@ -163,6 +186,10 @@ const MainLayout: React.FC = () => {
           return <CsiHostsDirectoryView />;
         case 'visits':
           return <CsiVisitsView />;
+        case 'attendance':
+          return <TeacherAttendanceView />;
+        case 'reports':
+          return <TeacherReportsView />;
         case 'incidents':
           return <CsiIncidentsView />;
         case 'analytics':
@@ -181,6 +208,8 @@ const MainLayout: React.FC = () => {
           return <PrincipalDashboard onNavigateTab={setActiveTab} />;
         case 'monitoring':
           return <CsiStudentsView />;
+        case 'arrival-slips':
+          return <StudentArrivalSlipsView />;
         case 'attendance':
           return <TeacherAttendanceView />;
         case 'incidents':
@@ -201,6 +230,18 @@ const MainLayout: React.FC = () => {
       switch (activeTab) {
         case 'dashboard':
           return <AdminDashboard onNavigateTab={setActiveTab} />;
+        case 'classes':
+          return <AdminClassesManagementView />;
+        case 'roles':
+          return <AdminRolesManagementView />;
+        case 'mentor-assignment':
+          return <AdminMentorAssignmentView />;
+        case 'lms':
+          return <LMSAssignmentsView />;
+        case 'events':
+          return <EventsCalendarView />;
+        case 'arrival-slips':
+          return <StudentArrivalSlipsView />;
         case 'programs':
           return <AdminProgramEngineView />;
         case 'placements':
@@ -229,7 +270,31 @@ const MainLayout: React.FC = () => {
       }
     }
 
-    return <div>Welcome to the Portal</div>;
+    // Dynamic / Custom Role Portal
+    switch (activeTab) {
+      case 'dashboard':
+        return <TeacherDashboard onNavigateTab={setActiveTab} />;
+      case 'classes':
+        return <AdminClassesManagementView />;
+      case 'roles':
+        return <AdminRolesManagementView />;
+      case 'lms':
+        return <LMSAssignmentsView />;
+      case 'events':
+        return <EventsCalendarView />;
+      case 'arrival-slips':
+        return <StudentArrivalSlipsView />;
+      case 'attendance':
+        return <TeacherAttendanceView />;
+      case 'daily-activities':
+        return <TeacherReportsView />;
+      case 'students':
+        return <TeacherStudentsView />;
+      case 'incidents':
+        return <TeacherStudentsView />;
+      default:
+        return <TeacherDashboard onNavigateTab={setActiveTab} />;
+    }
   };
 
   return (

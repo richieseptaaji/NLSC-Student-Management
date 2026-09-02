@@ -8,7 +8,7 @@ import { User, UserRole } from '../../types';
 import { UserAvatar } from '../common/UserAvatar';
 
 export const AdminUsersDirectoryView: React.FC = () => {
-  const { users, currentUser, saveUser, deleteUser } = useApp();
+  const { users, currentUser, saveUser, deleteUser, classes, customRoles, getRoleDisplayName } = useApp();
 
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -18,6 +18,8 @@ export const AdminUsersDirectoryView: React.FC = () => {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<UserRole>('STUDENT');
+  const [classSection, setClassSection] = useState('');
+  const [isMentor, setIsMentor] = useState(false);
   const [studentIdNumber, setStudentIdNumber] = useState('');
   const [department, setDepartment] = useState('');
   const [avatar, setAvatar] = useState('');
@@ -36,6 +38,8 @@ export const AdminUsersDirectoryView: React.FC = () => {
     setName('');
     setEmail('');
     setRole('STUDENT');
+    setClassSection(classes[0]?.name || '10-RPL-1');
+    setIsMentor(false);
     setStudentIdNumber(`STU-${Date.now().toString().slice(-4)}`);
     setDepartment('Teknik Informatika');
     setAvatar('');
@@ -49,6 +53,8 @@ export const AdminUsersDirectoryView: React.FC = () => {
     setName(u.name || '');
     setEmail(u.email || '');
     setRole(u.role || 'STUDENT');
+    setClassSection(u.classSection || '');
+    setIsMentor(u.isMentor || false);
     setStudentIdNumber(u.studentIdNumber || '');
     setDepartment(u.departmentOrGrade || '');
     setAvatar(u.avatar || '');
@@ -150,6 +156,8 @@ export const AdminUsersDirectoryView: React.FC = () => {
       email: isSelectedSuperAdmin ? (selectedUser?.email || 'superadmin@nlsc.local') : email.trim(),
       username: isSelectedSuperAdmin ? 'superadmin' : undefined,
       role: isSelectedSuperAdmin ? 'SUPER_ADMIN' : role,
+      classSection: role === 'STUDENT' ? classSection : undefined,
+      isMentor: role === 'TEACHER' ? isMentor : undefined,
       studentIdNumber: role === 'STUDENT' ? studentIdNumber.trim() : undefined,
       departmentOrGrade: department.trim() || undefined,
       avatar: avatar.trim() || undefined,
@@ -440,48 +448,100 @@ export const AdminUsersDirectoryView: React.FC = () => {
               <div>
                 <label className="block font-bold text-slate-700 mb-1">Peran / Role *</label>
                 {isSelectedSuperAdmin ? (
-                  <div className="w-full px-3 py-2 bg-slate-100 border border-slate-200 rounded-xl font-bold text-slate-700 flex items-center gap-1.5">
+                  <div className="w-full px-3 py-2 bg-slate-100 border border-slate-200 rounded-xl font-bold text-slate-700 flex items-center gap-1.5 text-xs">
                     <Lock className="w-3.5 h-3.5 text-slate-400" />
-                    <span>SUPER_ADMIN</span>
+                    <span>SUPER_ADMIN (Super Admin)</span>
                   </div>
                 ) : (
                   <select
                     value={role}
                     onChange={(e) => setRole(e.target.value as UserRole)}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold focus:outline-hidden focus:border-teal-600 cursor-pointer"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold text-xs focus:outline-hidden focus:border-teal-600 cursor-pointer"
                   >
-                    <option value="STUDENT">Siswa Magang (STUDENT)</option>
-                    <option value="TEACHER">Guru Pembimbing (TEACHER)</option>
-                    <option value="HOST_SUPERVISOR">Supervisor Industri (HOST_SUPERVISOR)</option>
-                    <option value="CSI">Pokja Hubin (CSI)</option>
-                    <option value="PRINCIPAL">Kepala Sekolah (PRINCIPAL)</option>
-                    {/* SUPER_ADMIN cannot be selected manually */}
+                    {customRoles
+                      .filter((r) => r.role_id !== 'SUPER_ADMIN')
+                      .map((r) => (
+                        <option key={r.role_id} value={r.role_id}>
+                          {r.name} ({r.role_id})
+                        </option>
+                      ))}
                   </select>
                 )}
                 {!isSelectedSuperAdmin && (
                   <p className="text-[10px] text-slate-400 mt-1">
-                    * Akun Super Admin dibuat khusus oleh sistem dan tidak dapat dipilih manual.
+                    * Hak akses menu dan fitur untuk tiap role dapat dikonfigurasi di menu Manajemen Role.
                   </p>
                 )}
               </div>
 
+              {role === 'STUDENT' ? (
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    Rombongan Belajar (Kelas) *
+                  </label>
+                  <select
+                    value={classSection}
+                    onChange={(e) => setClassSection(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold text-xs focus:outline-hidden focus:border-teal-600 cursor-pointer"
+                  >
+                    <option value="">-- Pilih Kelas --</option>
+                    {classes.map((c) => (
+                      <option key={c.class_id} value={c.name}>
+                        {c.name} ({c.major})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    Divisi / Departemen
+                  </label>
+                  <input
+                    type="text"
+                    value={department}
+                    onChange={(e) => setDepartment(e.target.value)}
+                    placeholder="Contoh: Teknik Informatika / Manajemen"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-medium focus:outline-hidden focus:border-teal-600 text-xs"
+                  />
+                </div>
+              )}
+            </div>
+
+            {role === 'STUDENT' && (
               <div>
                 <label className="block font-bold text-slate-700 mb-1">
-                  {role === 'STUDENT' ? 'NIS / ID Siswa *' : 'Divisi / Departemen'}
+                  NIS / Nomor Induk Siswa
                 </label>
                 <input
                   type="text"
-                  value={role === 'STUDENT' ? studentIdNumber : department}
-                  onChange={(e) =>
-                    role === 'STUDENT'
-                      ? setStudentIdNumber(e.target.value)
-                      : setDepartment(e.target.value)
-                  }
-                  placeholder={role === 'STUDENT' ? 'STD-2026-001' : 'Teknik Informatika'}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-medium focus:outline-hidden focus:border-teal-600"
+                  value={studentIdNumber}
+                  onChange={(e) => setStudentIdNumber(e.target.value)}
+                  placeholder="STD-2026-001"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-medium focus:outline-hidden focus:border-teal-600 text-xs"
                 />
               </div>
-            </div>
+            )}
+
+            {role === 'TEACHER' && (
+              <div className="p-3 bg-teal-50/70 border border-teal-200 rounded-xl flex items-start gap-2.5">
+                <input
+                  type="checkbox"
+                  id="chk-teacher-is-mentor"
+                  checked={isMentor}
+                  onChange={(e) => setIsMentor(e.target.checked)}
+                  className="mt-0.5 rounded text-teal-600 focus:ring-teal-500 w-4 h-4 cursor-pointer"
+                />
+                <label htmlFor="chk-teacher-is-mentor" className="text-xs cursor-pointer">
+                  <span className="font-bold text-teal-900 block">
+                    Tugaskan Sebagai Guru Pembimbing Lapangan (PKL / Magang)
+                  </span>
+                  <span className="text-[11px] text-teal-700">
+                    Jika dicentang, guru ini akan mendapatkan modul Workplace Visits (PKL) dan dapat ditugaskan untuk membimbing siswa magang.
+                  </span>
+                </label>
+              </div>
+            )}
 
             <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
               <button

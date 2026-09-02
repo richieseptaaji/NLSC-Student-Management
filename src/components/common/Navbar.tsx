@@ -34,6 +34,7 @@ export const Navbar: React.FC<NavbarProps> = ({
     systemSettings,
     notifications,
     conversations,
+    getRoleDisplayName,
     setIsNotificationOpen,
     setIsChatOpen,
     setIsLogoutModalOpen,
@@ -98,7 +99,7 @@ export const Navbar: React.FC<NavbarProps> = ({
       case 'SUPER_ADMIN':
         return 'Super Admin';
       default:
-        return role;
+        return getRoleDisplayName ? getRoleDisplayName(role) : role;
     }
   };
 

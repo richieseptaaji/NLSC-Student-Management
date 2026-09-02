@@ -9,7 +9,7 @@ import {
 
 interface StatusBadgeProps {
   status?: AttendanceStatus | ActivityReportStatus | FinalReportStatus | IncidentStatus | IncidentSeverity | string;
-  type?: 'attendance' | 'activity' | 'report' | 'incident' | 'severity' | 'program' | 'generic';
+  type?: 'attendance' | 'activity' | 'report' | 'incident' | 'severity' | 'program' | 'role' | 'generic';
   label?: string;
   className?: string;
 }
@@ -20,7 +20,7 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({
   label,
   className = '',
 }) => {
-  const displayLabel = label || status?.replace(/_/g, ' ') || 'UNKNOWN';
+  let displayLabel = label || status?.replace(/_/g, ' ') || 'UNKNOWN';
 
   let colorClasses = 'bg-slate-100 text-slate-700 border-slate-200';
 
@@ -33,6 +33,40 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({
   }
 
   const s = status.toUpperCase();
+
+  if (type === 'role') {
+    if (s === 'STUDENT') {
+      displayLabel = label || 'Student';
+      colorClasses = 'bg-blue-50 text-blue-700 border-blue-200';
+    } else if (s === 'TEACHER') {
+      displayLabel = label || 'Teacher';
+      colorClasses = 'bg-purple-50 text-purple-700 border-purple-200';
+    } else if (s === 'HOST_SUPERVISOR') {
+      displayLabel = label || 'Instruktur Industri';
+      colorClasses = 'bg-amber-50 text-amber-700 border-amber-200';
+    } else if (s === 'CSI') {
+      displayLabel = label || 'Pokja Hubin (CSI)';
+      colorClasses = 'bg-teal-50 text-teal-700 border-teal-200';
+    } else if (s === 'PRINCIPAL') {
+      displayLabel = label || 'Kepala Sekolah';
+      colorClasses = 'bg-rose-50 text-rose-700 border-rose-200';
+    } else if (s === 'SUPER_ADMIN') {
+      displayLabel = label || 'Super Admin';
+      colorClasses = 'bg-slate-900 text-teal-300 border-slate-700';
+    } else {
+      displayLabel = label || s;
+      colorClasses = 'bg-slate-100 text-slate-700 border-slate-300';
+    }
+
+    return (
+      <span
+        className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold border tracking-wide transition-colors ${colorClasses} ${className}`}
+      >
+        <span className="w-1.5 h-1.5 rounded-full bg-current opacity-70" />
+        {displayLabel}
+      </span>
+    );
+  }
 
   // Attendance Statuses
   if (s === 'PRESENT' || s === 'APPROVED' || s === 'RESOLVED' || s === 'ACTIVE' || s === 'COMPLETED') {

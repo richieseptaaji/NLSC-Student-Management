@@ -69,15 +69,31 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({ onNavigateTa
             </p>
           </div>
 
-          {/* Action Button */}
-          <div className="flex gap-2">
+          {/* Action Buttons */}
+          <div className="flex flex-wrap gap-2">
             <button
-              onClick={() => onNavigateTab('visits')}
-              className="px-5 py-3 rounded-2xl bg-teal-600 hover:bg-teal-500 text-white font-bold text-xs shadow-lg transition flex items-center gap-2"
+              onClick={() => onNavigateTab('lms')}
+              className="px-4 py-2.5 rounded-2xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs border border-white/20 transition flex items-center gap-1.5 cursor-pointer"
             >
-              <MapPin className="w-4 h-4" />
-              <span>Log Workplace Visit</span>
+              <FileText className="w-3.5 h-3.5 text-teal-300" />
+              <span>Kelola LMS</span>
             </button>
+            <button
+              onClick={() => onNavigateTab('arrival-slips')}
+              className="px-4 py-2.5 rounded-2xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs border border-white/20 transition flex items-center gap-1.5 cursor-pointer"
+            >
+              <Clock className="w-3.5 h-3.5 text-amber-300" />
+              <span>Arrival Slips</span>
+            </button>
+            {(currentUser.isMentor || myVisits.length > 0) && (
+              <button
+                onClick={() => onNavigateTab('visits')}
+                className="px-5 py-2.5 rounded-2xl bg-teal-600 hover:bg-teal-500 text-white font-bold text-xs shadow-lg transition flex items-center gap-2 cursor-pointer"
+              >
+                <MapPin className="w-4 h-4" />
+                <span>Log Workplace Visit</span>
+              </button>
+            )}
           </div>
         </div>
       </div>

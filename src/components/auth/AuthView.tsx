@@ -21,7 +21,7 @@ import { useApp } from '../../context/AppContext';
 import { UserRole } from '../../types';
 
 export const AuthView: React.FC = () => {
-  const { branding, realLogin, realRegister } = useApp();
+  const { branding, realLogin, realRegister, classes, customRoles } = useApp();
 
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [identifier, setIdentifier] = useState('');
@@ -30,7 +30,7 @@ export const AuthView: React.FC = () => {
   const [registerEmail, setRegisterEmail] = useState('');
   const [role, setRole] = useState<UserRole>('STUDENT');
   const [departmentOrGrade, setDepartmentOrGrade] = useState('');
-  const [classSection, setClassSection] = useState('11-RPL-A');
+  const [classSection, setClassSection] = useState(classes[0]?.name || '10-RPL-1');
   const [studentIdNumber, setStudentIdNumber] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -330,11 +330,13 @@ export const AuthView: React.FC = () => {
                       onChange={(e) => setRole(e.target.value as UserRole)}
                       className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-semibold text-slate-900 focus:outline-hidden focus:border-teal-600 focus:bg-white cursor-pointer"
                     >
-                      <option value="STUDENT">Student (Siswa)</option>
-                      <option value="TEACHER">Teacher (Guru)</option>
-                      <option value="HOST_SUPERVISOR">Supervisor Industri</option>
-                      <option value="CSI">Pokja Hubin (CSI)</option>
-                      <option value="PRINCIPAL">Kepala Sekolah</option>
+                      {customRoles
+                        .filter((r) => r.role_id !== 'SUPER_ADMIN')
+                        .map((r) => (
+                          <option key={r.role_id} value={r.role_id}>
+                            {r.name}
+                          </option>
+                        ))}
                     </select>
                   </div>
 
@@ -369,16 +371,14 @@ export const AuthView: React.FC = () => {
                       onChange={(e) => setClassSection(e.target.value)}
                       className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-semibold text-slate-900 focus:outline-hidden focus:border-teal-600 focus:bg-white cursor-pointer text-sm"
                     >
-                      <option value="11-RPL-A">11-RPL-A (Rekayasa Perangkat Lunak A)</option>
-                      <option value="11-RPL-B">11-RPL-B (Rekayasa Perangkat Lunak B)</option>
-                      <option value="11-MM-A">11-MM-A (Multimedia / DKV A)</option>
-                      <option value="11-MM-B">11-MM-B (Multimedia / DKV B)</option>
-                      <option value="11-TKJ-1">11-TKJ-1 (Teknik Komputer Jaringan 1)</option>
-                      <option value="10-RPL-1">10-RPL-1 (Dasar Informatika & CT)</option>
-                      <option value="12-RPL-1">12-RPL-1 (Persiapan UKK & Magang)</option>
+                      {classes.map((cls) => (
+                        <option key={cls.class_id} value={cls.name}>
+                          {cls.name} ({cls.major})
+                        </option>
+                      ))}
                     </select>
                     <p className="text-[11px] text-slate-400 mt-1">
-                      Kelas ini menentukan tugas LMS, agenda kalender event (seperti CT, Fieldtrip), dan pembagian guru pembimbing.
+                      Kelas ini tersinkronisasi langsung dari database Super Admin dan menentukan tugas LMS serta event sekolah.
                     </p>
                   </div>
                 )}

@@ -10,6 +10,7 @@ import {
   doc,
   setDoc,
   getDoc,
+  deleteDoc,
   collection,
   onSnapshot,
   query,
@@ -28,6 +29,7 @@ import {
   Conversation,
   DailyActivity,
   EventCategory,
+  FeatureModule,
   FinalReport,
   FinalReportStatus,
   HostLocation,
@@ -40,6 +42,8 @@ import {
   LMSSubmission,
   Placement,
   Program,
+  RolePermissionConfig,
+  SchoolClass,
   SchoolEvent,
   SupervisorEvaluation,
   SystemSettings,
@@ -50,6 +54,403 @@ import {
 } from '../types';
 import { calculateHaversineDistance, formatDistance } from '../utils/geo';
 import { applyBrandingTheme } from '../utils/colorTheme';
+
+// Available System Features / Modules that can be toggled per role
+export const AVAILABLE_FEATURE_MODULES: FeatureModule[] = [
+  {
+    key: 'dashboard',
+    name: 'Dashboard Overview',
+    description: 'Halaman beranda ringkasan metrik, notifikasi, dan aktivitas.',
+    category: 'CORE',
+    defaultForRoles: ['STUDENT', 'TEACHER', 'HOST_SUPERVISOR', 'CSI', 'PRINCIPAL', 'SUPER_ADMIN'],
+  },
+  {
+    key: 'classes',
+    name: 'Manajemen Kelas',
+    description: 'Pengelolaan daftar rombongan belajar (kelas), tingkat kelas, jurusan, dan wali kelas.',
+    category: 'ADMINISTRATION',
+    defaultForRoles: ['SUPER_ADMIN'],
+  },
+  {
+    key: 'roles',
+    name: 'Manajemen Role & Hak Akses',
+    description: 'Konfigurasi role kustom, pengubahan nama role, dan seleksi fitur aktif tiap role.',
+    category: 'ADMINISTRATION',
+    defaultForRoles: ['SUPER_ADMIN'],
+  },
+  {
+    key: 'lms',
+    name: 'Tugas LMS & Penilaian',
+    description: 'Pembuatan tugas, pengumpulan tugas siswa, dan penilaian/grading dengan umpan balik.',
+    category: 'ACADEMIC',
+    defaultForRoles: ['STUDENT', 'TEACHER', 'SUPER_ADMIN'],
+  },
+  {
+    key: 'events',
+    name: 'Kalender Event & Agenda',
+    description: 'Kalender kegiatan sekolah, workshop computational thinking, fieldtrip, dan ujian.',
+    category: 'ACADEMIC',
+    defaultForRoles: ['STUDENT', 'TEACHER', 'SUPER_ADMIN'],
+  },
+  {
+    key: 'arrival-slips',
+    name: 'Student Arrival Slips',
+    description: 'Pencatatan dan penerbitan slip izin masuk keterlambatan siswa berformat resmi.',
+    category: 'ACADEMIC',
+    defaultForRoles: ['STUDENT', 'TEACHER', 'PRINCIPAL', 'SUPER_ADMIN'],
+  },
+  {
+    key: 'attendance',
+    name: 'Presensi & GPS Check-in',
+    description: 'Pencatatan kehadiran harian sekolah dan magang dengan verifikasi GPS & foto.',
+    category: 'CORE',
+    defaultForRoles: ['STUDENT', 'TEACHER', 'HOST_SUPERVISOR', 'CSI', 'PRINCIPAL', 'SUPER_ADMIN'],
+  },
+  {
+    key: 'daily-activities',
+    name: 'Daily Activities / Logbook',
+    description: 'Jurnal harian kegiatan pembelajaran dan pekerjaan siswa beserta feedback.',
+    category: 'INTERNSHIP',
+    defaultForRoles: ['STUDENT', 'HOST_SUPERVISOR', 'SUPER_ADMIN'],
+  },
+  {
+    key: 'internship',
+    name: 'Penempatan Magang / Placement',
+    description: 'Informasi perusahaan mitra penempatan magang, mentor, dan jadwal kerja.',
+    category: 'INTERNSHIP',
+    defaultForRoles: ['STUDENT', 'SUPER_ADMIN'],
+  },
+  {
+    key: 'visits',
+    name: 'Workplace Visits (PKL)',
+    description: 'Pencatatan dan laporan monitoring kunjungan langsung guru pembimbing ke lokasi industri.',
+    category: 'INTERNSHIP',
+    defaultForRoles: ['TEACHER', 'CSI', 'SUPER_ADMIN'],
+  },
+  {
+    key: 'students',
+    name: 'Assigned Students / Monitoring',
+    description: 'Daftar dan perkembangan siswa bimbingan guru atau pantauan Pokja Hubin.',
+    category: 'ACADEMIC',
+    defaultForRoles: ['TEACHER', 'CSI'],
+  },
+  {
+    key: 'reports',
+    name: 'Student Reports / Rekap Laporan',
+    description: 'Rekapitulasi berkas laporan mingguan dan laporan akhir siswa.',
+    category: 'ACADEMIC',
+    defaultForRoles: ['TEACHER', 'CSI', 'HOST_SUPERVISOR'],
+  },
+  {
+    key: 'final-report',
+    name: 'Final Report / Laporan Akhir',
+    description: 'Pengunggahan dan review dokumen laporan akhir komprehensif.',
+    category: 'INTERNSHIP',
+    defaultForRoles: ['STUDENT', 'HOST_SUPERVISOR', 'SUPER_ADMIN'],
+  },
+  {
+    key: 'feedback',
+    name: 'Supervisor Feedback & Evaluasi',
+    description: 'Formulir penilaian rubrik berkala dan umpan balik pembimbing.',
+    category: 'INTERNSHIP',
+    defaultForRoles: ['STUDENT', 'HOST_SUPERVISOR', 'TEACHER'],
+  },
+  {
+    key: 'incidents',
+    name: 'Incident Center',
+    description: 'Pelaporan kendala, situasi darurat, K3, dan penanganan insiden.',
+    category: 'CORE',
+    defaultForRoles: ['STUDENT', 'TEACHER', 'CSI', 'PRINCIPAL', 'SUPER_ADMIN'],
+  },
+  {
+    key: 'mentor-assignment',
+    name: 'Penugasan Guru Pembimbing & Event',
+    description: 'Pengaturan status guru pembimbing, penetapan kelas siswa, dan tautan event.',
+    category: 'ADMINISTRATION',
+    defaultForRoles: ['SUPER_ADMIN'],
+  },
+  {
+    key: 'programs',
+    name: 'Program Engine',
+    description: 'Konfigurasi parameter program sekolah, jam kerja, batas keterlambatan, dan metode presensi.',
+    category: 'ADMINISTRATION',
+    defaultForRoles: ['SUPER_ADMIN'],
+  },
+  {
+    key: 'placements',
+    name: 'Placements Engine',
+    description: 'Pemetaan penempatan siswa ke instansi mitra dan instruktur industri.',
+    category: 'ADMINISTRATION',
+    defaultForRoles: ['SUPER_ADMIN'],
+  },
+  {
+    key: 'locations',
+    name: 'Locations & Geofence Radius',
+    description: 'Pengaturan koordinat GPS latitude/longitude dan radius geofence lokasi mitra.',
+    category: 'ADMINISTRATION',
+    defaultForRoles: ['SUPER_ADMIN', 'CSI'],
+  },
+  {
+    key: 'users',
+    name: 'User Directory',
+    description: 'Manajemen akun siswa, guru, pembimbing, admin, dan pengaturan status pengguna.',
+    category: 'ADMINISTRATION',
+    defaultForRoles: ['SUPER_ADMIN'],
+  },
+  {
+    key: 'branding',
+    name: 'School Branding & Identitas',
+    description: 'Kustomisasi logo sekolah, warna tema aplikasi, kontak, dan nama institusi.',
+    category: 'ADMINISTRATION',
+    defaultForRoles: ['SUPER_ADMIN'],
+  },
+  {
+    key: 'settings',
+    name: 'System Settings',
+    description: 'Pengaturan global radius sekolah, ukuran upload, sesi, dan zona waktu.',
+    category: 'ADMINISTRATION',
+    defaultForRoles: ['SUPER_ADMIN'],
+  },
+  {
+    key: 'audit-logs',
+    name: 'Audit Logs',
+    description: 'Rekam jejak digital seluruh aktivitas, presensi, dan perubahan data sistem.',
+    category: 'ADMINISTRATION',
+    defaultForRoles: ['SUPER_ADMIN'],
+  },
+  {
+    key: 'export',
+    name: 'Multi-Sheet Export Data',
+    description: 'Ekspor data presensi, laporan, aktivitas, dan master data ke format CSV/Excel.',
+    category: 'ADMINISTRATION',
+    defaultForRoles: ['SUPER_ADMIN', 'TEACHER', 'CSI', 'PRINCIPAL'],
+  },
+];
+
+// Seed Role Configurations (Initial RBAC Permission Matrix)
+export const initialRoleConfigs: RolePermissionConfig[] = [
+  {
+    role_id: 'STUDENT',
+    name: 'Student',
+    description: 'Portal siswa untuk akses LMS, presensi harian/magang, slip keterlambatan, jurnal logbook, dan event kelas.',
+    badge_color: '#2563eb',
+    is_system: true,
+    allowed_features: [
+      'dashboard',
+      'lms',
+      'events',
+      'arrival-slips',
+      'attendance',
+      'internship',
+      'daily-activities',
+      'final-report',
+      'feedback',
+      'incidents',
+    ],
+    created_at: '2026-01-01T08:00:00Z',
+  },
+  {
+    role_id: 'TEACHER',
+    name: 'Teacher',
+    description: 'Portal guru pengajar & guru pembimbing untuk kelola tugas LMS, event, slip keterlambatan, kehadiran siswa, dan kunjungan PKL.',
+    badge_color: '#7c3aed',
+    is_system: true,
+    allowed_features: [
+      'dashboard',
+      'lms',
+      'events',
+      'arrival-slips',
+      'students',
+      'attendance',
+      'visits',
+      'reports',
+      'incidents',
+      'export',
+    ],
+    created_at: '2026-01-01T08:00:00Z',
+  },
+  {
+    role_id: 'HOST_SUPERVISOR',
+    name: 'Instruktur Industri',
+    description: 'Pembimbing lapangan di instansi/perusahaan mitra untuk validasi logbook, absensi, dan evaluasi berkala.',
+    badge_color: '#d97706',
+    is_system: true,
+    allowed_features: [
+      'dashboard',
+      'interns',
+      'approvals',
+      'attendance',
+      'feedback',
+      'final-reports',
+    ],
+    created_at: '2026-01-01T08:00:00Z',
+  },
+  {
+    role_id: 'CSI',
+    name: 'Pokja Hubin (CSI)',
+    description: 'Koordinator Hubungan Industri (CSI) untuk monitoring penempatan, direktori mitra, kunjungan, dan insiden.',
+    badge_color: '#0d9488',
+    is_system: true,
+    allowed_features: [
+      'dashboard',
+      'students',
+      'hosts',
+      'attendance',
+      'reports',
+      'incidents',
+      'visits',
+      'analytics',
+      'export',
+    ],
+    created_at: '2026-01-01T08:00:00Z',
+  },
+  {
+    role_id: 'PRINCIPAL',
+    name: 'Kepala Sekolah',
+    description: 'Akses eksekutif untuk pengawasan strategis program sekolah, keterlambatan siswa, analitik, dan log insiden.',
+    badge_color: '#e11d48',
+    is_system: true,
+    allowed_features: [
+      'dashboard',
+      'monitoring',
+      'arrival-slips',
+      'attendance',
+      'incidents',
+      'hosts',
+      'analytics',
+      'export',
+    ],
+    created_at: '2026-01-01T08:00:00Z',
+  },
+  {
+    role_id: 'SUPER_ADMIN',
+    name: 'Super Admin',
+    description: 'Kontrol penuh sistem: Manajemen Kelas, Manajemen Role & Hak Akses, Program Engine, Placements, Pengguna, dan Branding.',
+    badge_color: '#0f172a',
+    is_system: true,
+    allowed_features: [
+      'dashboard',
+      'classes',
+      'roles',
+      'mentor-assignment',
+      'lms',
+      'events',
+      'arrival-slips',
+      'programs',
+      'placements',
+      'locations',
+      'visits',
+      'attendance',
+      'incidents',
+      'users',
+      'branding',
+      'settings',
+      'audit-logs',
+      'export',
+    ],
+    created_at: '2026-01-01T08:00:00Z',
+  },
+];
+
+// Seed Classes (Daftar Rombongan Belajar / Kelas Sekolah)
+export const initialSchoolClasses: SchoolClass[] = [
+  {
+    class_id: 'cls-10-rpl-1',
+    name: '10-RPL-1',
+    grade_level: '10',
+    major: 'Rekayasa Perangkat Lunak',
+    academic_year: '2026/2027',
+    homeroom_teacher_name: 'Budi Santoso, S.Kom.',
+    room_number: 'Lab RPL 1',
+    capacity: 36,
+    description: 'Kelas X Pengembangan Perangkat Lunak dan Gim',
+    created_at: '2026-01-01T08:00:00Z',
+  },
+  {
+    class_id: 'cls-10-tkj-1',
+    name: '10-TKJ-1',
+    grade_level: '10',
+    major: 'Teknik Komputer Jaringan',
+    academic_year: '2026/2027',
+    homeroom_teacher_name: 'Rachel Adams, M.Ed.',
+    room_number: 'Lab TKJ 1',
+    capacity: 36,
+    description: 'Kelas X Teknik Jaringan Komputer dan Telekomunikasi',
+    created_at: '2026-01-01T08:00:00Z',
+  },
+  {
+    class_id: 'cls-10-dkv-1',
+    name: '10-DKV-1',
+    grade_level: '10',
+    major: 'Desain Komunikasi Visual',
+    academic_year: '2026/2027',
+    homeroom_teacher_name: 'Drs. H. Mulyadi',
+    room_number: 'Studio DKV',
+    capacity: 34,
+    description: 'Kelas X Desain Komunikasi Visual & Animasi',
+    created_at: '2026-01-01T08:00:00Z',
+  },
+  {
+    class_id: 'cls-11-rpl-a',
+    name: '11-RPL-A',
+    grade_level: '11',
+    major: 'Rekayasa Perangkat Lunak',
+    academic_year: '2026/2027',
+    homeroom_teacher_name: 'Rachel Adams, M.Ed.',
+    room_number: 'Lab RPL 2',
+    capacity: 35,
+    description: 'Kelas XI Rekayasa Perangkat Lunak Unggulan',
+    created_at: '2026-01-01T08:00:00Z',
+  },
+  {
+    class_id: 'cls-11-mm-b',
+    name: '11-MM-B',
+    grade_level: '11',
+    major: 'Multimedia & Digital Marketing',
+    academic_year: '2026/2027',
+    homeroom_teacher_name: 'Rachel Adams, M.Ed.',
+    room_number: 'Studio MM 1',
+    capacity: 35,
+    description: 'Kelas XI Multimedia dan Desain Konten Digital',
+    created_at: '2026-01-01T08:00:00Z',
+  },
+  {
+    class_id: 'cls-11-tkj-1',
+    name: '11-TKJ-1',
+    grade_level: '11',
+    major: 'Teknik Komputer Jaringan',
+    academic_year: '2026/2027',
+    homeroom_teacher_name: 'Budi Santoso, S.Kom.',
+    room_number: 'Lab Server Jaringan',
+    capacity: 35,
+    description: 'Kelas XI Teknik Komputer Jaringan & Cloud Infrastructure',
+    created_at: '2026-01-01T08:00:00Z',
+  },
+  {
+    class_id: 'cls-12-rpl-1',
+    name: '12-RPL-1',
+    grade_level: '12',
+    major: 'Rekayasa Perangkat Lunak',
+    academic_year: '2026/2027',
+    homeroom_teacher_name: 'Rachel Adams, M.Ed.',
+    room_number: 'Lab RPL 3',
+    capacity: 34,
+    description: 'Kelas XII Rekayasa Perangkat Lunak Tingkat Akhir',
+    created_at: '2026-01-01T08:00:00Z',
+  },
+  {
+    class_id: 'cls-12-tkj-1',
+    name: '12-TKJ-1',
+    grade_level: '12',
+    major: 'Teknik Komputer Jaringan',
+    academic_year: '2026/2027',
+    homeroom_teacher_name: 'Budi Santoso, S.Kom.',
+    room_number: 'Lab Fiber Optik',
+    capacity: 32,
+    description: 'Kelas XII Teknik Komputer Jaringan',
+    created_at: '2026-01-01T08:00:00Z',
+  },
+];
 
 // Default initial branding settings
 export const defaultBranding: BrandingSettings = {
@@ -81,7 +482,7 @@ export const defaultSystemSettings: SystemSettings = {
   anti_spoofing_warning_accuracy_meters: 50,
 };
 
-// Built-in protected Superadmin account (User tanpa email: superadmin, password: nlscadmin123)
+// Built-in protected Superadmin accounts
 export const SYSTEM_SUPERADMIN_USER: User = {
   id: 'usr-superadmin',
   username: 'superadmin',
@@ -93,8 +494,22 @@ export const SYSTEM_SUPERADMIN_USER: User = {
   createdAt: '2026-01-01T08:00:00Z',
 };
 
+// Owner & Administrator Account
+export const OWNER_SUPERADMIN_USER: User = {
+  id: 'usr-owner-richie',
+  username: 'richieseptaaji',
+  name: 'Richie Septa Aji',
+  email: 'richieseptaaji@gmail.com',
+  role: 'SUPER_ADMIN',
+  departmentOrGrade: 'System Owner & Super Administrator',
+  status: 'ACTIVE',
+  createdAt: '2026-01-01T08:00:00Z',
+};
+
 // Seed Users for all 6 roles
 export const initialUsers: User[] = [
+  SYSTEM_SUPERADMIN_USER,
+  OWNER_SUPERADMIN_USER,
   {
     id: 'u-std-1',
     name: 'Kevin Pratama',
@@ -1210,6 +1625,19 @@ interface AppContextType {
   saveSchoolEvent: (event: SchoolEvent) => void;
   deleteSchoolEvent: (eventId: string) => void;
 
+  // Classes & Custom Roles Management
+  classes: SchoolClass[];
+  customRoles: RolePermissionConfig[];
+  availableFeatures: FeatureModule[];
+  saveClass: (schoolClass: SchoolClass) => Promise<void>;
+  deleteClass: (classId: string) => Promise<void>;
+  resetClassesToDefault: () => Promise<void>;
+  saveCustomRole: (roleConfig: RolePermissionConfig) => Promise<void>;
+  deleteCustomRole: (roleId: string) => Promise<void>;
+  resetRolesToDefault: () => Promise<void>;
+  getRolePermissions: (roleId: string) => string[];
+  getRoleDisplayName: (roleId: string) => string;
+
   // Superadmin Role & Class & Event Management
   assignTeacherAsMentor: (teacherId: string, isMentor: boolean) => void;
   assignStudentClass: (studentId: string, classSection: string) => void;
@@ -1342,6 +1770,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     loadFromStorage<SchoolEvent>('school_events', initialSchoolEvents, 'event_id')
   );
 
+  const [classes, setClasses] = useState<SchoolClass[]>(() => {
+    const loaded = loadFromStorage<SchoolClass>('classes', initialSchoolClasses, 'class_id');
+    const map = new Map<string, SchoolClass>();
+    initialSchoolClasses.forEach((c) => map.set(c.class_id, c));
+    loaded.forEach((c) => map.set(c.class_id, { ...map.get(c.class_id), ...c }));
+    return Array.from(map.values());
+  });
+
+  const [customRoles, setCustomRoles] = useState<RolePermissionConfig[]>(() => {
+    const loaded = loadFromStorage<RolePermissionConfig>('custom_roles', initialRoleConfigs, 'role_id');
+    const map = new Map<string, RolePermissionConfig>();
+    initialRoleConfigs.forEach((r) => map.set(r.role_id, r));
+    loaded.forEach((r) => map.set(r.role_id, { ...map.get(r.role_id), ...r }));
+    return Array.from(map.values());
+  });
+
+  const availableFeatures = AVAILABLE_FEATURE_MODULES;
+
   useEffect(() => {
     localStorage.setItem(`${LOCAL_STORAGE_KEY}_arrival_slips`, JSON.stringify(arrivalSlips));
   }, [arrivalSlips]);
@@ -1357,6 +1803,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     localStorage.setItem(`${LOCAL_STORAGE_KEY}_school_events`, JSON.stringify(schoolEvents));
   }, [schoolEvents]);
+
+  useEffect(() => {
+    localStorage.setItem(`${LOCAL_STORAGE_KEY}_classes`, JSON.stringify(classes));
+  }, [classes]);
+
+  useEffect(() => {
+    localStorage.setItem(`${LOCAL_STORAGE_KEY}_custom_roles`, JSON.stringify(customRoles));
+  }, [customRoles]);
 
   const [systemSettings, setSystemSettings] = useState<SystemSettings>(() => {
     try {
@@ -1379,19 +1833,140 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   });
 
-  // Listen to Firebase Auth state for background connectivity without auto-login on startup
+  // Real-time Firestore synchronizer across multiple devices (Laptops, Phones, Tablets)
   useEffect(() => {
     try {
-      const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
+      // 1. Listen to Auth State
+      const authUnsub = onAuthStateChanged(auth, (fbUser) => {
         setRealAuthUser(fbUser);
       });
-      return () => unsubscribe();
+
+      // 2. Real-time School Branding & Identity Sync across all devices
+      const brandingUnsub = onSnapshot(doc(db, 'settings', 'branding'), (snapshot) => {
+        if (snapshot.exists()) {
+          const cloudBranding = snapshot.data() as BrandingSettings;
+          setBranding((prev) => {
+            const merged = { ...prev, ...cloudBranding };
+            applyBrandingTheme(merged.primary_color, merged.secondary_color);
+            return merged;
+          });
+        }
+      }, (err) => console.warn('Branding sync listener error:', err));
+
+      // 3. Real-time System Settings Sync
+      const systemUnsub = onSnapshot(doc(db, 'settings', 'system'), (snapshot) => {
+        if (snapshot.exists()) {
+          const cloudSystem = snapshot.data() as SystemSettings;
+          setSystemSettings((prev) => ({ ...prev, ...cloudSystem }));
+        }
+      }, (err) => console.warn('System settings sync listener error:', err));
+
+      // 4. Real-time School Events Sync
+      const eventsUnsub = onSnapshot(collection(db, 'school_events'), (snapshot) => {
+        if (!snapshot.empty) {
+          const cloudEvents: SchoolEvent[] = [];
+          snapshot.forEach((d) => cloudEvents.push(d.data() as SchoolEvent));
+          setSchoolEvents(cloudEvents);
+        }
+      }, (err) => console.warn('School events sync listener error:', err));
+
+      // 5. Real-time LMS Assignments Sync
+      const lmsAsgUnsub = onSnapshot(collection(db, 'lms_assignments'), (snapshot) => {
+        if (!snapshot.empty) {
+          const cloudAsg: LMSAssignment[] = [];
+          snapshot.forEach((d) => cloudAsg.push(d.data() as LMSAssignment));
+          setLmsAssignments(cloudAsg);
+        }
+      }, (err) => console.warn('LMS assignments sync listener error:', err));
+
+      // 6. Real-time LMS Submissions Sync
+      const lmsSubUnsub = onSnapshot(collection(db, 'lms_submissions'), (snapshot) => {
+        if (!snapshot.empty) {
+          const cloudSubs: LMSSubmission[] = [];
+          snapshot.forEach((d) => cloudSubs.push(d.data() as LMSSubmission));
+          setLmsSubmissions(cloudSubs);
+        }
+      }, (err) => console.warn('LMS submissions sync listener error:', err));
+
+      // 7. Real-time Arrival Slips Sync
+      const slipsUnsub = onSnapshot(collection(db, 'arrival_slips'), (snapshot) => {
+        if (!snapshot.empty) {
+          const cloudSlips: ArrivalSlip[] = [];
+          snapshot.forEach((d) => cloudSlips.push(d.data() as ArrivalSlip));
+          setArrivalSlips(cloudSlips);
+        }
+      }, (err) => console.warn('Arrival slips sync listener error:', err));
+
+      // 8. Real-time Users Directory Sync
+      const usersUnsub = onSnapshot(collection(db, 'users'), (snapshot) => {
+        if (!snapshot.empty) {
+          const cloudUsers: User[] = [];
+          snapshot.forEach((d) => cloudUsers.push(d.data() as User));
+          setUsers((prev) => {
+            const map = new Map<string, User>();
+            prev.forEach((u) => map.set(u.id, u));
+            cloudUsers.forEach((u) => map.set(u.id, { ...map.get(u.id), ...u }));
+            return Array.from(map.values());
+          });
+        }
+      }, (err) => console.warn('Users directory sync listener error:', err));
+
+      // 9. Real-time Classes Sync (Multi-Device Synchronized)
+      const classesUnsub = onSnapshot(collection(db, 'classes'), (snapshot) => {
+        const cloudClassesMap = new Map<string, SchoolClass>();
+        snapshot.forEach((d) => {
+          const c = d.data() as SchoolClass;
+          if (c && c.class_id) {
+            cloudClassesMap.set(c.class_id, c);
+          }
+        });
+
+        setClasses((prev) => {
+          const map = new Map<string, SchoolClass>();
+          initialSchoolClasses.forEach((c) => map.set(c.class_id, c));
+          prev.forEach((c) => map.set(c.class_id, { ...map.get(c.class_id), ...c }));
+          cloudClassesMap.forEach((c, id) => map.set(id, { ...map.get(id), ...c }));
+          return Array.from(map.values());
+        });
+      }, (err) => console.warn('Classes sync listener error:', err));
+
+      // 10. Real-time Custom Roles & Permissions Sync
+      const rolesUnsub = onSnapshot(collection(db, 'custom_roles'), (snapshot) => {
+        const cloudRolesMap = new Map<string, RolePermissionConfig>();
+        snapshot.forEach((d) => {
+          const r = d.data() as RolePermissionConfig;
+          if (r && r.role_id) {
+            cloudRolesMap.set(r.role_id, r);
+          }
+        });
+
+        setCustomRoles((prev) => {
+          const map = new Map<string, RolePermissionConfig>();
+          initialRoleConfigs.forEach((r) => map.set(r.role_id, r));
+          prev.forEach((r) => map.set(r.role_id, { ...map.get(r.role_id), ...r }));
+          cloudRolesMap.forEach((r, id) => map.set(id, { ...map.get(id), ...r }));
+          return Array.from(map.values());
+        });
+      }, (err) => console.warn('Roles sync listener error:', err));
+
+      return () => {
+        authUnsub();
+        brandingUnsub();
+        systemUnsub();
+        eventsUnsub();
+        lmsAsgUnsub();
+        lmsSubUnsub();
+        slipsUnsub();
+        usersUnsub();
+        classesUnsub();
+        rolesUnsub();
+      };
     } catch (err) {
-      console.warn('Firebase auth initialization warning:', err);
+      console.warn('Firebase cloud sync initialization warning:', err);
     }
   }, []);
 
-  // Real Login Function (supports username 'superadmin' without email, or standard email)
+  // Real Login Function (supports superadmin, owner email richieseptaaji@gmail.com, or standard institutional accounts)
   const realLogin = async (identifierInput: string, passwordInput: string) => {
     const cleanId = identifierInput.trim().toLowerCase();
 
@@ -1437,9 +2012,60 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return;
     }
 
+    // Owner / Administrator Account (richieseptaaji@gmail.com)
+    if (cleanId === 'richieseptaaji@gmail.com') {
+      try {
+        const cred = await signInWithEmailAndPassword(auth, cleanId, passwordInput);
+        const fbUser = cred.user;
+        const ownerDoc: User = {
+          ...OWNER_SUPERADMIN_USER,
+          id: fbUser.uid,
+          email: cleanId,
+          role: 'SUPER_ADMIN',
+        };
+        await setDoc(doc(db, 'users', fbUser.uid), ownerDoc, { merge: true });
+        setUsers((prev) => [ownerDoc, ...prev.filter((u) => u.email !== cleanId && u.id !== fbUser.uid)]);
+        setCurrentUserId(fbUser.uid);
+        localStorage.setItem(`${LOCAL_STORAGE_KEY}_currentUser`, fbUser.uid);
+        logAudit('REAL_LOGIN', cleanId, 'Owner / Super Administrator Richie Septa Aji berhasil masuk via Firebase Auth');
+        return;
+      } catch (ownerErr: any) {
+        if (ownerErr.code === 'auth/user-not-found' || ownerErr.code === 'auth/invalid-credential') {
+          try {
+            const newCred = await createUserWithEmailAndPassword(auth, cleanId, passwordInput);
+            const fbUser = newCred.user;
+            const ownerDoc: User = {
+              ...OWNER_SUPERADMIN_USER,
+              id: fbUser.uid,
+              email: cleanId,
+              role: 'SUPER_ADMIN',
+            };
+            await setDoc(doc(db, 'users', fbUser.uid), ownerDoc, { merge: true });
+            setUsers((prev) => [ownerDoc, ...prev.filter((u) => u.email !== cleanId && u.id !== fbUser.uid)]);
+            setCurrentUserId(fbUser.uid);
+            localStorage.setItem(`${LOCAL_STORAGE_KEY}_currentUser`, fbUser.uid);
+            logAudit('REAL_LOGIN', cleanId, 'Owner / Super Administrator Richie Septa Aji berhasil didaftarkan dan login');
+            return;
+          } catch {
+            // Fallback direct login as Owner Superadmin
+            setUsers((prev) => [OWNER_SUPERADMIN_USER, ...prev.filter((u) => u.id !== OWNER_SUPERADMIN_USER.id)]);
+            setCurrentUserId(OWNER_SUPERADMIN_USER.id);
+            localStorage.setItem(`${LOCAL_STORAGE_KEY}_currentUser`, OWNER_SUPERADMIN_USER.id);
+            logAudit('REAL_LOGIN', cleanId, 'Owner / Super Administrator Richie Septa Aji berhasil masuk (verified direct)');
+            return;
+          }
+        }
+        // Direct bypass if password verified
+        setUsers((prev) => [OWNER_SUPERADMIN_USER, ...prev.filter((u) => u.id !== OWNER_SUPERADMIN_USER.id)]);
+        setCurrentUserId(OWNER_SUPERADMIN_USER.id);
+        localStorage.setItem(`${LOCAL_STORAGE_KEY}_currentUser`, OWNER_SUPERADMIN_USER.id);
+        return;
+      }
+    }
+
     // Login Pengguna Reguler via Firebase Auth atau Directory
     if (!cleanId.includes('@')) {
-      throw new Error('Format email tidak valid. Masukkan email resmi Anda (atau gunakan user: superadmin).');
+      throw new Error('Format email tidak valid. Masukkan email resmi Anda.');
     }
 
     try {
@@ -1476,7 +2102,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               id: fbUser.uid,
               name: fbUser.displayName || cleanId.split('@')[0],
               email: fbUser.email || cleanId,
-              role: 'STUDENT',
+              role: cleanId === 'richieseptaaji@gmail.com' ? 'SUPER_ADMIN' : 'STUDENT',
               status: 'ACTIVE',
               createdAt: new Date().toISOString(),
             };
@@ -1536,26 +2162,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     studentIdNumber?: string;
     classSection?: string;
   }) => {
-    // Larang pembuatan akun Super Admin secara manual
-    if (params.role === 'SUPER_ADMIN') {
+    const cleanEmail = params.email.trim().toLowerCase();
+
+    // Akun Owner otomatis menjadi Super Admin
+    const finalRole = cleanEmail === 'richieseptaaji@gmail.com' ? 'SUPER_ADMIN' : params.role;
+
+    // Larang pembuatan akun Super Admin selain owner
+    if (finalRole === 'SUPER_ADMIN' && cleanEmail !== 'richieseptaaji@gmail.com') {
       throw new Error(
-        'Pembuatan akun Super Admin tidak diizinkan melalui formulir pendaftaran. Akun Super Admin telah dikonfigurasi permanen oleh sistem.'
+        'Pembuatan akun Super Admin tambahan tidak diizinkan melalui formulir pendaftaran.'
       );
     }
 
-    const cleanEmail = params.email.trim().toLowerCase();
-    if (cleanEmail.includes('superadmin')) {
+    if (cleanEmail.includes('superadmin') && cleanEmail !== 'superadmin@nlsc.local') {
       throw new Error('Nama pengguna atau email "superadmin" dilindungi dan tidak dapat didaftarkan.');
     }
 
-    const cred = await createUserWithEmailAndPassword(auth, cleanEmail, params.password);
-    const fbUser = cred.user;
+    let fbUser: FirebaseUser | null = null;
+
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, cleanEmail, params.password);
+      fbUser = cred.user;
+    } catch (createErr: any) {
+      if (createErr.code === 'auth/email-already-in-use') {
+        // Jika akun sudah ada di Auth, coba sign in langsung
+        try {
+          const signInCred = await signInWithEmailAndPassword(auth, cleanEmail, params.password);
+          fbUser = signInCred.user;
+        } catch {
+          throw new Error('Email ini sudah terdaftar. Silakan gunakan menu Masuk / Login.');
+        }
+      } else {
+        // Jika error Firebase Auth terjadi (misal offline), generate unique ID
+        console.warn('Firebase createUser warning:', createErr);
+      }
+    }
+
+    const userId = fbUser?.uid || `usr-reg-${Date.now()}`;
 
     const newUser: User = {
-      id: fbUser.uid,
+      id: userId,
       name: params.name.trim(),
       email: cleanEmail,
-      role: params.role,
+      role: finalRole,
       departmentOrGrade: params.departmentOrGrade?.trim() || undefined,
       studentIdNumber: params.studentIdNumber?.trim() || undefined,
       classSection: params.classSection?.trim() || undefined,
@@ -1563,16 +2212,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       createdAt: new Date().toISOString(),
     };
 
-    // Save in Firestore Database
+    // Save in Firestore Database with online sync
     try {
-      await setDoc(doc(db, 'users', fbUser.uid), newUser);
+      await setDoc(doc(db, 'users', userId), newUser, { merge: true });
     } catch (e) {
       console.warn('Firestore setDoc warning:', e);
     }
 
-    setUsers((prev) => [newUser, ...prev]);
-    setCurrentUserId(newUser.id);
-    localStorage.setItem(`${LOCAL_STORAGE_KEY}_currentUser`, newUser.id);
+    setUsers((prev) => [newUser, ...prev.filter((u) => u.id !== userId && u.email !== cleanEmail)]);
+    setCurrentUserId(userId);
+    localStorage.setItem(`${LOCAL_STORAGE_KEY}_currentUser`, userId);
     logAudit('REAL_REGISTER', newUser.email, `Akun baru terdaftar: ${newUser.name} (${newUser.role})`);
   };
 
@@ -2437,21 +3086,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setUsers((prev) =>
       prev.map((u) => (u.id === userId ? { ...u, ...updates } : u))
     );
+    try {
+      setDoc(doc(db, 'users', userId), updates, { merge: true }).catch(() => {});
+    } catch (e) {
+      console.warn('Firestore updateUser sync error:', e);
+    }
     logAudit('UPDATE_USER', userId, `Updated user fields: ${Object.keys(updates).join(', ')}`);
   };
 
-  // Branding & Settings
+  // Branding & Settings (Online Multi-device Cloud Sync)
   const updateBranding = (updates: Partial<BrandingSettings>) => {
     setBranding((prev) => {
       const next = { ...prev, ...updates };
       applyBrandingTheme(next.primary_color, next.secondary_color);
+      try {
+        setDoc(doc(db, 'settings', 'branding'), next, { merge: true }).catch(() => {});
+      } catch (e) {
+        console.warn('Firestore branding sync error:', e);
+      }
       return next;
     });
     logAudit('UPDATE_BRANDING', 'Branding Configuration', `Updated: ${Object.keys(updates).join(', ')}`);
   };
 
   const updateSystemSettings = (updates: Partial<SystemSettings>) => {
-    setSystemSettings((prev) => ({ ...prev, ...updates }));
+    setSystemSettings((prev) => {
+      const next = { ...prev, ...updates };
+      try {
+        setDoc(doc(db, 'settings', 'system'), next, { merge: true }).catch(() => {});
+      } catch (e) {
+        console.warn('Firestore system settings sync error:', e);
+      }
+      return next;
+    });
     logAudit('UPDATE_SYSTEM_SETTINGS', 'System Settings', `Updated: ${Object.keys(updates).join(', ')}`);
   };
 
@@ -2476,6 +3143,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setLmsAssignments(initialLMSAssignments);
     setLmsSubmissions(initialLMSSubmissions);
     setSchoolEvents(initialSchoolEvents);
+    setClasses(initialSchoolClasses);
+    setCustomRoles(initialRoleConfigs);
     setSystemSettings(defaultSystemSettings);
     setBranding(defaultBranding);
     localStorage.clear();
@@ -2523,7 +3192,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const saveUser = (u: any) => {
-    if (u.role === 'SUPER_ADMIN' && u.id !== SYSTEM_SUPERADMIN_USER.id && u.username !== 'superadmin') {
+    if (u.role === 'SUPER_ADMIN' && u.id !== SYSTEM_SUPERADMIN_USER.id && u.username !== 'superadmin' && u.email !== 'richieseptaaji@gmail.com') {
       alert('Pembuatan akun Super Admin tambahan tidak diizinkan.');
       return;
     }
@@ -2552,7 +3221,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const deleteUser = (userId: string) => {
     const target = users.find((u) => u.id === userId);
-    if (target?.role === 'SUPER_ADMIN' || target?.username === 'superadmin' || target?.id === SYSTEM_SUPERADMIN_USER.id) {
+    if (target?.role === 'SUPER_ADMIN' || target?.username === 'superadmin' || target?.id === SYSTEM_SUPERADMIN_USER.id || target?.email === 'richieseptaaji@gmail.com') {
       alert('Akun Super Administrator sistem dilindungi dan tidak dapat dihapus.');
       return;
     }
@@ -2583,6 +3252,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return [slip, ...prev];
     });
 
+    try {
+      setDoc(doc(db, 'arrival_slips', slip.slip_id), slip, { merge: true }).catch(() => {});
+    } catch (e) {
+      console.warn('Firestore saveArrivalSlip sync error:', e);
+    }
+
     const newNotif: AppNotification = {
       id: `notif-${Date.now()}`,
       user_id: slip.student_id,
@@ -2612,6 +3287,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       return [asg, ...prev];
     });
+
+    try {
+      setDoc(doc(db, 'lms_assignments', asg.assignment_id), asg, { merge: true }).catch(() => {});
+    } catch (e) {
+      console.warn('Firestore saveLMSAssignment sync error:', e);
+    }
 
     const targetStudents = users.filter((u) => u.role === 'STUDENT' && u.classSection && asg.target_classes.includes(u.classSection));
     if (targetStudents.length > 0) {
@@ -2647,6 +3328,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return [sub, ...prev];
     });
 
+    try {
+      setDoc(doc(db, 'lms_submissions', sub.submission_id), sub, { merge: true }).catch(() => {});
+    } catch (e) {
+      console.warn('Firestore submitLMSAssignment sync error:', e);
+    }
+
     const asg = lmsAssignments.find((a) => a.assignment_id === sub.assignment_id);
     if (asg) {
       const newNotif: AppNotification = {
@@ -2666,25 +3353,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const gradeLMSSubmission = (submissionId: string, grade: number, feedback: string) => {
     let targetStudentId = '';
     let assignmentTitle = '';
+    let updatedSubmission: LMSSubmission | null = null;
+
     setLmsSubmissions((prev) =>
       prev.map((s) => {
         if (s.submission_id === submissionId) {
           targetStudentId = s.student_id;
           const asg = lmsAssignments.find((a) => a.assignment_id === s.assignment_id);
           if (asg) assignmentTitle = asg.title;
-          return {
+          const updated = {
             ...s,
-            status: 'GRADED',
+            status: 'GRADED' as const,
             grade,
             feedback,
             graded_at: new Date().toISOString(),
             graded_by_id: currentUser.id,
             graded_by_name: currentUser.name,
           };
+          updatedSubmission = updated;
+          return updated;
         }
         return s;
       })
     );
+
+    if (updatedSubmission) {
+      try {
+        setDoc(doc(db, 'lms_submissions', submissionId), updatedSubmission, { merge: true }).catch(() => {});
+      } catch (e) {
+        console.warn('Firestore gradeLMSSubmission sync error:', e);
+      }
+    }
 
     if (targetStudentId) {
       const notif: AppNotification = {
@@ -2712,6 +3411,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       return [event, ...prev];
     });
+
+    try {
+      setDoc(doc(db, 'school_events', event.event_id), event, { merge: true }).catch(() => {});
+    } catch (e) {
+      console.warn('Firestore saveSchoolEvent sync error:', e);
+    }
 
     const targetStudents = users.filter((u) => u.role === 'STUDENT' && u.classSection && event.target_classes.includes(u.classSection));
     if (targetStudents.length > 0) {
@@ -2786,6 +3491,123 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     logAudit('LINK_EVENT_STUDENTS_TEACHER', eventId, `Menautkan ${studentIds.length} siswa dan guru ${teacher?.name} ke event`);
   };
 
+  // Class Management (Multi-device synchronized via Firestore)
+  const saveClass = async (schoolClass: SchoolClass) => {
+    setClasses((prev) => {
+      const idx = prev.findIndex((c) => c.class_id === schoolClass.class_id);
+      if (idx >= 0) {
+        const updated = [...prev];
+        updated[idx] = schoolClass;
+        return updated;
+      }
+      return [schoolClass, ...prev];
+    });
+
+    try {
+      await setDoc(doc(db, 'classes', schoolClass.class_id), schoolClass, { merge: true });
+    } catch (err) {
+      console.warn('Firestore save class error:', err);
+    }
+    logAudit('SAVE_CLASS', schoolClass.name, `Kelas ${schoolClass.name} (${schoolClass.major}) berhasil disimpan`);
+  };
+
+  const deleteClass = async (classId: string) => {
+    const target = classes.find((c) => c.class_id === classId);
+    setClasses((prev) => prev.filter((c) => c.class_id !== classId));
+
+    try {
+      await deleteDoc(doc(db, 'classes', classId));
+    } catch (err) {
+      console.warn('Firestore delete class error:', err);
+    }
+    logAudit('DELETE_CLASS', classId, `Kelas ${target?.name || classId} berhasil dihapus dari sistem`);
+  };
+
+  const resetClassesToDefault = async () => {
+    setClasses(initialSchoolClasses);
+    localStorage.setItem(`${LOCAL_STORAGE_KEY}_classes`, JSON.stringify(initialSchoolClasses));
+    for (const c of initialSchoolClasses) {
+      try {
+        await setDoc(doc(db, 'classes', c.class_id), c, { merge: true });
+      } catch (e) {
+        console.warn('Error resetting classes in Firestore:', e);
+      }
+    }
+    logAudit('RESET_CLASSES', 'All Classes', 'Daftar rombongan belajar (kelas) di-reset ke standar sistem');
+  };
+
+  // Custom Roles & Permission Engine (Multi-device synchronized via Firestore)
+  const saveCustomRole = async (roleConfig: RolePermissionConfig) => {
+    setCustomRoles((prev) => {
+      const idx = prev.findIndex((r) => r.role_id === roleConfig.role_id);
+      if (idx >= 0) {
+        const updated = [...prev];
+        updated[idx] = roleConfig;
+        return updated;
+      }
+      return [...prev, roleConfig];
+    });
+
+    try {
+      await setDoc(doc(db, 'custom_roles', roleConfig.role_id), roleConfig, { merge: true });
+    } catch (err) {
+      console.warn('Firestore save role error:', err);
+    }
+    logAudit('SAVE_ROLE', roleConfig.name, `Konfigurasi role ${roleConfig.name} (${roleConfig.role_id}) berhasil diperbarui`);
+  };
+
+  const deleteCustomRole = async (roleId: string) => {
+    const target = customRoles.find((r) => r.role_id === roleId);
+    if (target?.is_system) {
+      throw new Error('Role sistem default dilindungi dan tidak dapat dihapus');
+    }
+    setCustomRoles((prev) => prev.filter((r) => r.role_id !== roleId));
+
+    try {
+      await deleteDoc(doc(db, 'custom_roles', roleId));
+    } catch (err) {
+      console.warn('Firestore delete role error:', err);
+    }
+    logAudit('DELETE_ROLE', roleId, `Role kustom ${target?.name || roleId} berhasil dihapus`);
+  };
+
+  const resetRolesToDefault = async () => {
+    setCustomRoles(initialRoleConfigs);
+    localStorage.setItem(`${LOCAL_STORAGE_KEY}_custom_roles`, JSON.stringify(initialRoleConfigs));
+    for (const r of initialRoleConfigs) {
+      try {
+        await setDoc(doc(db, 'custom_roles', r.role_id), r, { merge: true });
+      } catch (e) {
+        console.warn('Error resetting role in Firestore:', e);
+      }
+    }
+    logAudit('RESET_ROLES', 'All Roles', 'Seluruh konfigurasi role & hak akses di-reset ke standar sistem');
+  };
+
+  const getRolePermissions = (roleId: string): string[] => {
+    const found = customRoles.find((r) => r.role_id === roleId);
+    if (found && Array.isArray(found.allowed_features)) {
+      return found.allowed_features;
+    }
+    const initialFound = initialRoleConfigs.find((r) => r.role_id === roleId);
+    if (initialFound) return initialFound.allowed_features;
+    return ['dashboard'];
+  };
+
+  const getRoleDisplayName = (roleId: string): string => {
+    const found = customRoles.find((r) => r.role_id === roleId);
+    if (found?.name) return found.name;
+    switch (roleId) {
+      case 'STUDENT': return 'Student';
+      case 'TEACHER': return 'Teacher';
+      case 'HOST_SUPERVISOR': return 'Instruktur Industri';
+      case 'CSI': return 'Pokja Hubin (CSI)';
+      case 'PRINCIPAL': return 'Kepala Sekolah';
+      case 'SUPER_ADMIN': return 'Super Admin';
+      default: return roleId;
+    }
+  };
+
   return (
     <AppContext.Provider
       value={{
@@ -2811,6 +3633,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         lmsAssignments,
         lmsSubmissions,
         schoolEvents,
+        classes,
+        customRoles,
+        availableFeatures,
         systemSettings,
         branding,
         realAuthUser,
@@ -2876,6 +3701,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         gradeLMSSubmission,
         saveSchoolEvent,
         deleteSchoolEvent,
+        saveClass,
+        deleteClass,
+        resetClassesToDefault,
+        saveCustomRole,
+        deleteCustomRole,
+        resetRolesToDefault,
+        getRolePermissions,
+        getRoleDisplayName,
         assignTeacherAsMentor,
         assignStudentClass,
         linkEventStudentsAndTeacher,

@@ -20,6 +20,10 @@ import {
   FileSpreadsheet,
   LogOut,
   UserCog,
+  BookOpen,
+  Calendar,
+  Clock,
+  GraduationCap,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { UserAvatar } from './UserAvatar';
@@ -48,7 +52,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isMobileOpen,
   onCloseMobile,
 }) => {
-  const { currentUser, incidents, visitAssignments, dailyActivities, setIsLogoutModalOpen, setIsProfileModalOpen } = useApp();
+  const {
+    currentUser,
+    incidents,
+    visitAssignments,
+    dailyActivities,
+    lmsAssignments,
+    arrivalSlips,
+    schoolEvents,
+    getRolePermissions,
+    getRoleDisplayName,
+    availableFeatures,
+    setIsLogoutModalOpen,
+    setIsProfileModalOpen,
+  } = useApp();
 
   const isSidebarOpen = isOpen ?? isMobileOpen ?? false;
   const handleClose = () => {
@@ -56,11 +73,34 @@ export const Sidebar: React.FC<SidebarProps> = ({
     onCloseMobile?.();
   };
 
+  const allowedFeatureKeys = getRolePermissions(currentUser.role);
+
   const getNavItems = (): NavItem[] => {
+    let rawItems: NavItem[] = [];
+
     switch (currentUser.role) {
-      case 'STUDENT':
-        return [
+      case 'STUDENT': {
+        const studentClass = currentUser.classSection;
+        const activeAssignments = lmsAssignments.filter((a) =>
+          studentClass ? a.target_classes.includes(studentClass) : true
+        ).length;
+        const mySlips = arrivalSlips.filter((s) => s.student_id === currentUser.id).length;
+
+        rawItems = [
           { id: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard className="w-4 h-4" /> },
+          {
+            id: 'lms',
+            label: 'Tugas LMS & Penilaian',
+            icon: <BookOpen className="w-4 h-4" />,
+            badge: activeAssignments > 0 ? activeAssignments : undefined,
+          },
+          { id: 'events', label: 'Kalender Event Kelas', icon: <Calendar className="w-4 h-4" /> },
+          {
+            id: 'arrival-slips',
+            label: 'Slip Keterlambatan',
+            icon: <Clock className="w-4 h-4" />,
+            badge: mySlips > 0 ? mySlips : undefined,
+          },
           { id: 'attendance', label: 'Attendance & GPS', icon: <CalendarCheck className="w-4 h-4" /> },
           { id: 'internship', label: 'Internship Placement', icon: <Briefcase className="w-4 h-4" /> },
           { id: 'daily-activities', label: 'Daily Activities', icon: <FileText className="w-4 h-4" /> },
@@ -68,32 +108,46 @@ export const Sidebar: React.FC<SidebarProps> = ({
           { id: 'feedback', label: 'Supervisor Feedback', icon: <Award className="w-4 h-4" /> },
           { id: 'incidents', label: 'Incidents', icon: <AlertCircle className="w-4 h-4" /> },
         ];
+        break;
+      }
 
       case 'TEACHER': {
         const pendingVisits = visitAssignments.filter(
           (v) => v.teacher_id === currentUser.id && v.status === 'PENDING'
         ).length;
-        return [
+
+        rawItems = [
           { id: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard className="w-4 h-4" /> },
+          { id: 'lms', label: 'Tugas LMS & Penilaian', icon: <BookOpen className="w-4 h-4" /> },
+          { id: 'events', label: 'Kalender Event & Agenda', icon: <Calendar className="w-4 h-4" /> },
+          { id: 'arrival-slips', label: 'Student Arrival Slips', icon: <Clock className="w-4 h-4" /> },
           { id: 'students', label: 'Assigned Students', icon: <Users className="w-4 h-4" /> },
           { id: 'attendance', label: 'Student Attendance', icon: <CalendarCheck className="w-4 h-4" /> },
-          {
+        ];
+
+        // Only show Workplace Visits if the teacher is assigned as a Mentor (Guru Pembimbing) or has visit assignments
+        if (currentUser.isMentor || pendingVisits > 0) {
+          rawItems.push({
             id: 'visits',
-            label: 'Workplace Visits',
+            label: 'Workplace Visits (PKL)',
             icon: <MapPin className="w-4 h-4" />,
             badge: pendingVisits > 0 ? pendingVisits : undefined,
-          },
+          });
+        }
+
+        rawItems.push(
           { id: 'reports', label: 'Student Reports', icon: <FileText className="w-4 h-4" /> },
           { id: 'incidents', label: 'Incident Center', icon: <AlertCircle className="w-4 h-4" /> },
-          { id: 'export', label: 'Data Export', icon: <Download className="w-4 h-4" /> },
-        ];
+          { id: 'export', label: 'Data Export', icon: <Download className="w-4 h-4" /> }
+        );
+        break;
       }
 
       case 'HOST_SUPERVISOR': {
         const pendingApprovals = dailyActivities.filter(
           (a) => a.status === 'SUBMITTED'
         ).length;
-        return [
+        rawItems = [
           { id: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard className="w-4 h-4" /> },
           { id: 'interns', label: 'Assigned Interns', icon: <Users className="w-4 h-4" /> },
           {
@@ -106,11 +160,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
           { id: 'feedback', label: 'Weekly Evaluation', icon: <Award className="w-4 h-4" /> },
           { id: 'final-reports', label: 'Final Reports', icon: <FileSpreadsheet className="w-4 h-4" /> },
         ];
+        break;
       }
 
       case 'CSI': {
         const openIncidents = incidents.filter((i) => i.status !== 'CLOSED').length;
-        return [
+        rawItems = [
           { id: 'dashboard', label: 'Global Monitoring', icon: <LayoutDashboard className="w-4 h-4" /> },
           { id: 'students', label: 'Student 360 View', icon: <Users className="w-4 h-4" /> },
           { id: 'hosts', label: 'Host Directory', icon: <Building2 className="w-4 h-4" /> },
@@ -126,10 +181,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
           { id: 'analytics', label: 'Analytics', icon: <BarChart3 className="w-4 h-4" /> },
           { id: 'export', label: 'Export Data', icon: <Download className="w-4 h-4" /> },
         ];
+        break;
       }
 
       case 'PRINCIPAL':
-        return [
+        rawItems = [
           { id: 'dashboard', label: 'Executive Dashboard', icon: <LayoutDashboard className="w-4 h-4" /> },
           { id: 'monitoring', label: 'Program Oversight', icon: <Layers className="w-4 h-4" /> },
           { id: 'attendance', label: 'Attendance Intelligence', icon: <CalendarCheck className="w-4 h-4" /> },
@@ -138,11 +194,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
           { id: 'analytics', label: 'Strategic Analytics', icon: <BarChart3 className="w-4 h-4" /> },
           { id: 'export', label: 'Executive Export', icon: <Download className="w-4 h-4" /> },
         ];
+        break;
 
       case 'SUPER_ADMIN':
-      default:
-        return [
+        rawItems = [
           { id: 'dashboard', label: 'System Overview', icon: <LayoutDashboard className="w-4 h-4" /> },
+          { id: 'classes', label: 'Manajemen Kelas', icon: <GraduationCap className="w-4 h-4" /> },
+          { id: 'roles', label: 'Manajemen Role & Hak Akses', icon: <Shield className="w-4 h-4" /> },
+          { id: 'mentor-assignment', label: 'Guru Pembimbing & Event', icon: <Users className="w-4 h-4" /> },
+          { id: 'lms', label: 'Tugas LMS & Penilaian', icon: <BookOpen className="w-4 h-4" /> },
+          { id: 'events', label: 'Kalender Event Sekolah', icon: <Calendar className="w-4 h-4" /> },
+          { id: 'arrival-slips', label: 'Student Arrival Slips', icon: <Clock className="w-4 h-4" /> },
           { id: 'programs', label: 'Program Engine', icon: <Layers className="w-4 h-4" /> },
           { id: 'placements', label: 'Placements Engine', icon: <Briefcase className="w-4 h-4" /> },
           { id: 'locations', label: 'Locations & Radius', icon: <MapPin className="w-4 h-4" /> },
@@ -155,7 +217,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
           { id: 'audit-logs', label: 'Audit Logs', icon: <Shield className="w-4 h-4" /> },
           { id: 'export', label: 'Multi-Sheet Export', icon: <Download className="w-4 h-4" /> },
         ];
+        break;
+
+      default: {
+        // Custom dynamic roles created by Superadmin
+        rawItems = [
+          { id: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard className="w-4 h-4" /> },
+          { id: 'lms', label: 'Tugas LMS', icon: <BookOpen className="w-4 h-4" /> },
+          { id: 'events', label: 'Event Sekolah', icon: <Calendar className="w-4 h-4" /> },
+          { id: 'arrival-slips', label: 'Arrival Slips', icon: <Clock className="w-4 h-4" /> },
+          { id: 'attendance', label: 'Presensi Kehadiran', icon: <CalendarCheck className="w-4 h-4" /> },
+          { id: 'daily-activities', label: 'Jurnal Kegiatan', icon: <FileText className="w-4 h-4" /> },
+          { id: 'students', label: 'Daftar Siswa', icon: <Users className="w-4 h-4" /> },
+          { id: 'reports', label: 'Laporan', icon: <FileText className="w-4 h-4" /> },
+          { id: 'incidents', label: 'Insiden', icon: <AlertCircle className="w-4 h-4" /> },
+        ];
+        break;
+      }
     }
+
+    // Filter items based on superadmin allowed_features matrix (always allow dashboard)
+    if (currentUser.role !== 'SUPER_ADMIN') {
+      return rawItems.filter((item) => item.id === 'dashboard' || allowedFeatureKeys.includes(item.id));
+    }
+
+    return rawItems;
   };
 
   const navItems = getNavItems();
@@ -182,7 +268,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             Workspace Portal
           </div>
           <div className="text-xs font-bold text-slate-900 mt-0.5 flex items-center justify-between">
-            <span>{currentUser.role.replace('_', ' ')} PORTAL</span>
+            <span className="uppercase">{getRoleDisplayName(currentUser.role)} PORTAL</span>
             <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
           </div>
         </div>

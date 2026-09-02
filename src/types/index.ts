@@ -4,7 +4,44 @@ export type UserRole =
   | 'HOST_SUPERVISOR'
   | 'CSI'
   | 'PRINCIPAL'
-  | 'SUPER_ADMIN';
+  | 'SUPER_ADMIN'
+  | (string & {});
+
+// System Modules & Features that can be enabled/disabled per role
+export interface FeatureModule {
+  key: string;
+  name: string;
+  description: string;
+  category: 'CORE' | 'ACADEMIC' | 'INTERNSHIP' | 'ADMINISTRATION';
+  defaultForRoles: UserRole[];
+}
+
+// Role Permission Configuration for Superadmin Role Engine
+export interface RolePermissionConfig {
+  role_id: string; // e.g. "STUDENT", "TEACHER", "HOST_SUPERVISOR", "CSI", "PRINCIPAL", "SUPER_ADMIN", or custom ID
+  name: string; // Display Name, e.g. "Student", "Teacher", "Staff Tata Usaha"
+  description: string;
+  badge_color?: string; // hex or Tailwind color class
+  is_system?: boolean; // System roles cannot be deleted
+  allowed_features: string[]; // List of active feature keys
+  created_at: string;
+  updated_at?: string;
+}
+
+// School Class Entity (Synchronized across all devices)
+export interface SchoolClass {
+  class_id: string; // e.g. "cls-10-rpl-1" or unique id
+  name: string; // e.g. "10-RPL-1", "11-TKJ-2", "12-MM-A"
+  grade_level: string; // "10" | "11" | "12" | "Lainnya"
+  major: string; // e.g. "Rekayasa Perangkat Lunak", "Teknik Jaringan", "Multimedia", "DKV"
+  academic_year: string; // e.g. "2026/2027"
+  homeroom_teacher_id?: string;
+  homeroom_teacher_name?: string;
+  room_number?: string;
+  capacity?: number;
+  description?: string;
+  created_at: string;
+}
 
 export type ProgramType = 
   | 'SCHOOL_DAILY'
@@ -401,14 +438,17 @@ export interface ArrivalSlip {
   student_class: string;
   date: string; // YYYY-MM-DD
   arrival_time: string; // HH:mm:ss
-  expected_time: string; // e.g. "07:15"
+  expected_time?: string; // e.g. "07:15"
   late_duration_minutes: number;
   reason: string;
   action_sanction?: string;
-  permit_to_class: boolean;
-  issued_by_id: string;
-  issued_by_name: string;
-  status: 'ISSUED' | 'ACKNOWLEDGED' | 'COMPLETED';
+  consequence_or_action?: string;
+  permit_to_class?: boolean;
+  issued_by_id?: string;
+  issued_by_name?: string;
+  authorized_by_teacher_id?: string;
+  authorized_by_teacher_name?: string;
+  status?: 'ISSUED' | 'ACKNOWLEDGED' | 'COMPLETED';
   notes?: string;
   created_at: string;
 }
