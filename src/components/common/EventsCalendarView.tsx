@@ -18,9 +18,23 @@ import {
   Briefcase,
   Compass,
   GraduationCap,
+  Edit2,
+  Trash2,
+  Layers,
+  Building2,
+  CheckCheck,
+  Info,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import { EventCategory, SchoolEvent } from '../../types';
+import { EventCategory, SchoolEvent, SchoolClass } from '../../types';
+
+interface ClassItemDetail {
+  name: string;
+  gradeLevel: string;
+  major?: string;
+  studentCount: number;
+  inManagement: boolean;
+}
 
 export const EventsCalendarView: React.FC = () => {
   const {
@@ -30,12 +44,16 @@ export const EventsCalendarView: React.FC = () => {
     saveSchoolEvent,
     deleteSchoolEvent,
     branding,
+    classes,
+    saveClass,
   } = useApp();
 
   const isTeacher = currentUser.role === 'TEACHER';
   const isSuperAdmin = currentUser.role === 'SUPER_ADMIN';
+  const isPrincipal = currentUser.role === 'PRINCIPAL';
+  const isCsi = currentUser.role === 'CSI';
   const isStudent = currentUser.role === 'STUDENT';
-  const canManage = isTeacher || isSuperAdmin;
+  const canManage = isTeacher || isSuperAdmin || isPrincipal || isCsi;
 
   const [currentMonthDate, setCurrentMonthDate] = useState(new Date(2026, 8, 1)); // September 2026
   const [viewMode, setViewMode] = useState<'CALENDAR' | 'LIST'>('CALENDAR');
@@ -44,13 +62,14 @@ export const EventsCalendarView: React.FC = () => {
   const [selectedClassFilter, setSelectedClassFilter] = useState<string>('ALL');
 
   // Modal State
-  const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [editingEvent, setEditingEvent] = useState<SchoolEvent | null>(null);
   const [selectedEventDetail, setSelectedEventDetail] = useState<SchoolEvent | null>(null);
 
-  // Create Form State
+  // Form State
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<EventCategory>('COMPUTATIONAL_THINKING');
-  const [selectedClasses, setSelectedClasses] = useState<string[]>(['11-RPL-A', '11-MM-B']);
+  const [selectedClasses, setSelectedClasses] = useState<string[]>([]);
   const [description, setDescription] = useState('');
   const [location, setLocation] = useState('Laboratorium Komputer & Multimedia');
   const [startDate, setStartDate] = useState('2026-09-10');
@@ -60,26 +79,101 @@ export const EventsCalendarView: React.FC = () => {
   const [assignedTeacherId, setAssignedTeacherId] = useState(currentUser.id);
   const [assignedStudentIds, setAssignedStudentIds] = useState<string[]>([]);
 
-  // Unique list of classes
-  const availableClasses = useMemo(() => {
-    const setCls = new Set<string>();
-    users.forEach((u) => {
-      if (u.classSection) setCls.add(u.classSection);
+  // Class Selection Sub-Filter & Quick Add State
+  const [classGradeFilter, setClassGradeFilter] = useState<'ALL' | '10' | '11' | '12'>('ALL');
+  const [classSearchInput, setClassSearchInput] = useState('');
+  const [isAddingNewClass, setIsAddingNewClass] = useState(false);
+  const [newClassNameInput, setNewClassNameInput] = useState('');
+  const [newClassGradeInput, setNewClassGradeInput] = useState('10');
+  const [newClassMajorInput, setNewClassMajorInput] = useState('');
+  const [saveToClassManagement, setSaveToClassManagement] = useState(true);
+  const [notificationMsg, setNotificationMsg] = useState<{ type: 'success' | 'info'; text: string } | null>(null);
+
+  const showNotification = (type: 'success' | 'info', text: string) => {
+    setNotificationMsg({ type, text });
+    setTimeout(() => {
+      setNotificationMsg(null);
+    }, 4000);
+  };
+
+  // Compile Comprehensive Available Classes from Manajemen Kelas and Users
+  const availableClassList = useMemo<ClassItemDetail[]>(() => {
+    const classMap = new Map<string, ClassItemDetail>();
+
+    // 1. Add all from Manajemen Kelas
+    classes.forEach((cls) => {
+      if (!cls.name) return;
+      const trimmed = cls.name.trim();
+      const count = users.filter((u) => u.role === 'STUDENT' && u.classSection === trimmed).length;
+      classMap.set(trimmed, {
+        name: trimmed,
+        gradeLevel: cls.grade_level || (trimmed.startsWith('10') ? '10' : trimmed.startsWith('11') ? '11' : trimmed.startsWith('12') ? '12' : 'Lainnya'),
+        major: cls.major,
+        studentCount: count,
+        inManagement: true,
+      });
     });
-    if (setCls.size === 0) {
-      ['11-RPL-A', '11-MM-B', '11-TKJ-1', '10-RPL-1', '12-RPL-1'].forEach((c) => setCls.add(c));
+
+    // 2. Add classes from users (students) if not in Manajemen Kelas
+    users.forEach((u) => {
+      if (u.classSection && !classMap.has(u.classSection.trim())) {
+        const trimmed = u.classSection.trim();
+        const count = users.filter((st) => st.role === 'STUDENT' && st.classSection === trimmed).length;
+        classMap.set(trimmed, {
+          name: trimmed,
+          gradeLevel: trimmed.startsWith('10') ? '10' : trimmed.startsWith('11') ? '11' : trimmed.startsWith('12') ? '12' : 'Lainnya',
+          major: 'Kelas Terdaftar Siswa',
+          studentCount: count,
+          inManagement: false,
+        });
+      }
+    });
+
+    // 3. Fallback defaults if empty
+    if (classMap.size === 0) {
+      ['10-RPL-1', '10-TKJ-1', '11-RPL-A', '11-MM-B', '11-TKJ-1', '12-RPL-1'].forEach((c) => {
+        classMap.set(c, {
+          name: c,
+          gradeLevel: c.startsWith('10') ? '10' : c.startsWith('11') ? '11' : '12',
+          studentCount: 0,
+          inManagement: true,
+        });
+      });
     }
-    return Array.from(setCls).sort();
-  }, [users]);
+
+    // Sort order: 10, then 11, then 12, then others; alphabetical inside
+    return Array.from(classMap.values()).sort((a, b) => {
+      const rank = (lvl: string) => (lvl === '10' ? 1 : lvl === '11' ? 2 : lvl === '12' ? 3 : 4);
+      const diff = rank(a.gradeLevel) - rank(b.gradeLevel);
+      if (diff !== 0) return diff;
+      return a.name.localeCompare(b.name, undefined, { numeric: true });
+    });
+  }, [classes, users]);
+
+  // Filtered classes shown in the modal picker
+  const filteredClassList = useMemo(() => {
+    return availableClassList.filter((cls) => {
+      if (classGradeFilter !== 'ALL' && cls.gradeLevel !== classGradeFilter) {
+        return false;
+      }
+      if (classSearchInput.trim()) {
+        const q = classSearchInput.toLowerCase();
+        return cls.name.toLowerCase().includes(q) || (cls.major && cls.major.toLowerCase().includes(q));
+      }
+      return true;
+    });
+  }, [availableClassList, classGradeFilter, classSearchInput]);
+
+  // Total Students Covered by Currently Selected Classes
+  const totalTargetStudents = useMemo(() => {
+    return users.filter(
+      (u) => u.role === 'STUDENT' && u.classSection && selectedClasses.includes(u.classSection)
+    ).length;
+  }, [users, selectedClasses]);
 
   // Teachers list
   const teachersList = useMemo(() => {
     return users.filter((u) => u.role === 'TEACHER' || u.role === 'SUPER_ADMIN');
-  }, [users]);
-
-  // Students list
-  const studentsList = useMemo(() => {
-    return users.filter((u) => u.role === 'STUDENT');
   }, [users]);
 
   // Filtered Events
@@ -113,10 +207,114 @@ export const EventsCalendarView: React.FC = () => {
     });
   }, [schoolEvents, isStudent, currentUser.classSection, currentUser.id, selectedCategoryFilter, selectedClassFilter, searchQuery]);
 
-  const toggleClassSelection = (cls: string) => {
+  // Open Create Event Modal
+  const handleOpenCreate = () => {
+    setEditingEvent(null);
+    setTitle('');
+    setCategory('COMPUTATIONAL_THINKING');
+    // Pre-select first 1-2 available classes from manajemen kelas
+    const defaultClasses = availableClassList.slice(0, 2).map((c) => c.name);
+    setSelectedClasses(defaultClasses.length > 0 ? defaultClasses : ['10-RPL-1']);
+    setDescription('');
+    setLocation('Laboratorium Komputer & Multimedia');
+    setStartDate('2026-09-10');
+    setStartTime('08:00');
+    setEndDate('2026-09-10');
+    setEndTime('14:30');
+    setAssignedTeacherId(currentUser.id);
+    setAssignedStudentIds([]);
+    setClassSearchInput('');
+    setClassGradeFilter('ALL');
+    setIsAddingNewClass(false);
+    setIsModalOpen(true);
+  };
+
+  // Open Edit Event Modal
+  const handleOpenEdit = (ev: SchoolEvent) => {
+    setEditingEvent(ev);
+    setTitle(ev.title);
+    setCategory(ev.category);
+    setSelectedClasses([...ev.target_classes]);
+    setDescription(ev.description || '');
+    setLocation(ev.location || '');
+    setStartDate(ev.start_date);
+    setStartTime(ev.start_time);
+    setEndDate(ev.end_date);
+    setEndTime(ev.end_time);
+    setAssignedTeacherId(ev.teacher_id || currentUser.id);
+    setAssignedStudentIds(ev.assigned_student_ids || []);
+    setClassSearchInput('');
+    setClassGradeFilter('ALL');
+    setIsAddingNewClass(false);
+    setSelectedEventDetail(null);
+    setIsModalOpen(true);
+  };
+
+  // Toggle Class in Multi-Select
+  const toggleClassSelection = (clsName: string) => {
     setSelectedClasses((prev) =>
-      prev.includes(cls) ? prev.filter((c) => c !== cls) : [...prev, cls]
+      prev.includes(clsName) ? prev.filter((c) => c !== clsName) : [...prev, clsName]
     );
+  };
+
+  // Quick Select Helpers
+  const handleSelectAllFiltered = () => {
+    const namesToSelect = filteredClassList.map((c) => c.name);
+    setSelectedClasses((prev) => Array.from(new Set([...prev, ...namesToSelect])));
+  };
+
+  const handleSelectGrade = (grade: string) => {
+    const gradeNames = availableClassList.filter((c) => c.gradeLevel === grade).map((c) => c.name);
+    setSelectedClasses((prev) => Array.from(new Set([...prev, ...gradeNames])));
+  };
+
+  const handleClearSelectedClasses = () => {
+    setSelectedClasses([]);
+  };
+
+  // Direct On-the-fly Class Creation & Registration into Manajemen Kelas
+  const handleAddNewClassDirectly = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const formattedName = newClassNameInput.trim().toUpperCase();
+    if (!formattedName) return;
+
+    // 1. Add to selected classes for this event
+    if (!selectedClasses.includes(formattedName)) {
+      setSelectedClasses((prev) => [...prev, formattedName]);
+    }
+
+    // 2. Persist to School Classes Management if requested and not existing yet
+    if (saveToClassManagement) {
+      const existsInManagement = classes.some((c) => c.name.toUpperCase() === formattedName);
+      if (!existsInManagement) {
+        const classId = `cls-${formattedName.toLowerCase().replace(/[^a-z0-9]/g, '-')}`;
+        const newClassEntity: SchoolClass = {
+          class_id: classId,
+          name: formattedName,
+          grade_level: newClassGradeInput,
+          major: newClassMajorInput.trim() || 'Umum & Vokasi',
+          academic_year: '2026/2027',
+          capacity: 36,
+          created_at: new Date().toISOString(),
+        };
+
+        try {
+          await saveClass(newClassEntity);
+          showNotification(
+            'success',
+            `Kelas "${formattedName}" berhasil disimpan ke Manajemen Kelas & ditargetkan pada event!`
+          );
+        } catch (err) {
+          console.warn('Error saving class to management:', err);
+        }
+      } else {
+        showNotification('info', `Kelas "${formattedName}" sudah ada di Manajemen Kelas dan kini dipilih.`);
+      }
+    }
+
+    setNewClassNameInput('');
+    setNewClassMajorInput('');
+    setIsAddingNewClass(false);
   };
 
   const getCategoryMeta = (cat: EventCategory) => {
@@ -169,37 +367,59 @@ export const EventsCalendarView: React.FC = () => {
   const handleSaveEvent = (e: React.FormEvent) => {
     e.preventDefault();
     if (selectedClasses.length === 0) {
-      alert('Pilih minimal 1 kelas target event!');
+      alert('Pilih minimal 1 kelas target event dari daftar kelas!');
       return;
     }
 
     const teacher = users.find((u) => u.id === assignedTeacherId) || currentUser;
 
-    const newEvent: SchoolEvent = {
-      event_id: `ev-${Date.now()}`,
-      title: title.trim(),
-      category: category,
-      description: description.trim(),
-      target_classes: selectedClasses,
-      assigned_student_ids: assignedStudentIds.length > 0 ? assignedStudentIds : undefined,
-      teacher_id: teacher.id,
-      teacher_name: teacher.name,
-      location: location.trim(),
-      start_date: startDate,
-      start_time: startTime,
-      end_date: endDate,
-      end_time: endTime,
-      created_by_role: currentUser.role,
-      status: 'UPCOMING',
-      created_at: new Date().toISOString(),
-    };
+    if (editingEvent) {
+      // Update Existing Event
+      const updatedEvent: SchoolEvent = {
+        ...editingEvent,
+        title: title.trim(),
+        category,
+        description: description.trim(),
+        target_classes: selectedClasses,
+        assigned_student_ids: assignedStudentIds.length > 0 ? assignedStudentIds : undefined,
+        teacher_id: teacher.id,
+        teacher_name: teacher.name,
+        location: location.trim(),
+        start_date: startDate,
+        start_time: startTime,
+        end_date: endDate,
+        end_time: endTime,
+        status: editingEvent.status || 'UPCOMING',
+      };
 
-    saveSchoolEvent(newEvent);
-    setIsCreateModalOpen(false);
+      saveSchoolEvent(updatedEvent);
+      showNotification('success', `Agenda event "${title}" dan target kelas berhasil diperbarui!`);
+    } else {
+      // Create New Event
+      const newEvent: SchoolEvent = {
+        event_id: `ev-${Date.now()}`,
+        title: title.trim(),
+        category,
+        description: description.trim(),
+        target_classes: selectedClasses,
+        assigned_student_ids: assignedStudentIds.length > 0 ? assignedStudentIds : undefined,
+        teacher_id: teacher.id,
+        teacher_name: teacher.name,
+        location: location.trim(),
+        start_date: startDate,
+        start_time: startTime,
+        end_date: endDate,
+        end_time: endTime,
+        created_by_role: currentUser.role,
+        status: 'UPCOMING',
+        created_at: new Date().toISOString(),
+      };
 
-    // Reset Form
-    setTitle('');
-    setDescription('');
+      saveSchoolEvent(newEvent);
+      showNotification('success', `Event "${title}" berhasil dibuat untuk ${selectedClasses.length} kelas target!`);
+    }
+
+    setIsModalOpen(false);
   };
 
   // Calendar Day Generation Logic
@@ -233,6 +453,22 @@ export const EventsCalendarView: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      {/* Toast Notification */}
+      {notificationMsg && (
+        <div className="fixed top-20 right-6 z-50 animate-bounce">
+          <div
+            className={`px-4 py-3 rounded-2xl shadow-lg border flex items-center gap-2.5 text-xs font-bold ${
+              notificationMsg.type === 'success'
+                ? 'bg-emerald-900 text-emerald-100 border-emerald-700'
+                : 'bg-teal-900 text-teal-100 border-teal-700'
+            }`}
+          >
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>{notificationMsg.text}</span>
+          </div>
+        </div>
+      )}
+
       {/* Banner */}
       <div className="rounded-3xl bg-linear-to-r from-slate-900 via-slate-800 to-teal-950 text-white p-6 sm:p-8 shadow-xl relative overflow-hidden">
         <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
@@ -245,7 +481,7 @@ export const EventsCalendarView: React.FC = () => {
               KALENDER EVENT & AGENDA KELAS
             </h2>
             <p className="text-xs sm:text-sm text-slate-300">
-              Pengaturan agenda Computational Thinking (CT), Fieldtrip, Penugasan Magang/PKL, dan Workshop multi-kelas {branding.school_name}.
+              Pengaturan agenda Computational Thinking (CT), Fieldtrip, Penugasan Magang/PKL, dan Workshop multi-kelas terhubung langsung dengan Manajemen Kelas {branding.school_name}.
             </p>
           </div>
 
@@ -272,10 +508,7 @@ export const EventsCalendarView: React.FC = () => {
             {canManage && (
               <button
                 id="btn-create-event"
-                onClick={() => {
-                  setAssignedTeacherId(currentUser.id);
-                  setIsCreateModalOpen(true);
-                }}
+                onClick={handleOpenCreate}
                 className="px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-bold text-xs shadow-md transition flex items-center gap-2 cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
@@ -308,10 +541,10 @@ export const EventsCalendarView: React.FC = () => {
               onChange={(e) => setSelectedClassFilter(e.target.value)}
               className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold text-slate-800 focus:outline-hidden focus:border-teal-600"
             >
-              <option value="ALL">Semua Kelas</option>
-              {availableClasses.map((c) => (
-                <option key={c} value={c}>
-                  {c}
+              <option value="ALL">Semua Kelas ({availableClassList.length})</option>
+              {availableClassList.map((c) => (
+                <option key={c.name} value={c.name}>
+                  {c.name} {c.studentCount > 0 ? `(${c.studentCount} siswa)` : ''}
                 </option>
               ))}
             </select>
@@ -326,12 +559,13 @@ export const EventsCalendarView: React.FC = () => {
               className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold text-slate-800 focus:outline-hidden focus:border-teal-600"
             >
               <option value="ALL">Semua Kategori</option>
-              <option value="COMPUTATIONAL_THINKING">Computational Thinking (CT)</option>
-              <option value="FIELDTRIP">Fieldtrip & Kunjungan</option>
-              <option value="WORKSHOP">Workshop & Pelatihan</option>
-              <option value="INTERNSHIP">Internship & Magang PKL</option>
+              <option value="COMPUTATIONAL_THINKING">Computational Thinking</option>
+              <option value="FIELDTRIP">Fieldtrip / Industri</option>
+              <option value="WORKSHOP">Workshop & Bootcamp</option>
+              <option value="INTERNSHIP">Internship / Magang</option>
               <option value="EXAM">Uji Kompetensi / Ujian</option>
               <option value="COMPETITION">Lomba & Kompetisi</option>
+              <option value="GENERAL">Kegiatan Umum</option>
             </select>
           </div>
         </div>
@@ -340,12 +574,11 @@ export const EventsCalendarView: React.FC = () => {
       {/* CALENDAR VIEW */}
       {viewMode === 'CALENDAR' && (
         <div className="bg-white border border-slate-200 rounded-3xl p-6 shadow-2xs space-y-4">
-          {/* Calendar Header Navigation */}
-          <div className="flex items-center justify-between pb-4 border-b border-slate-100">
+          <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
               <h3 className="text-lg font-black text-slate-900 capitalize">{monthYearStr}</h3>
-              <span className="px-2.5 py-0.5 rounded-full bg-teal-50 text-teal-700 text-xs font-bold border border-teal-200">
-                {displayedEvents.length} Event Terdaftar
+              <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-teal-50 text-teal-700 border border-teal-200">
+                {displayedEvents.length} Agenda Aktif
               </span>
             </div>
 
@@ -429,7 +662,7 @@ export const EventsCalendarView: React.FC = () => {
                           key={ev.event_id}
                           onClick={() => setSelectedEventDetail(ev)}
                           className={`p-1.5 rounded-lg text-[10px] font-bold truncate cursor-pointer transition border ${meta.color}`}
-                          title={`${ev.title} (${ev.start_time})`}
+                          title={`${ev.title} (${ev.start_time}) - Kelas: ${ev.target_classes.join(', ')}`}
                         >
                           <span className="block truncate">
                             {ev.start_time} {ev.title}
@@ -461,11 +694,11 @@ export const EventsCalendarView: React.FC = () => {
                       {meta.label}
                     </span>
 
-                    <div className="flex items-center gap-1">
+                    <div className="flex flex-wrap items-center gap-1">
                       {ev.target_classes.map((cls) => (
                         <span
                           key={cls}
-                          className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 text-slate-700"
+                          className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-teal-50 text-teal-800 border border-teal-200"
                         >
                           {cls}
                         </span>
@@ -513,17 +746,27 @@ export const EventsCalendarView: React.FC = () => {
                   </button>
 
                   {canManage && (
-                    <button
-                      onClick={() => {
-                        if (confirm('Hapus event agenda ini?')) {
-                          deleteSchoolEvent(ev.event_id);
-                        }
-                      }}
-                      className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 transition cursor-pointer"
-                      title="Hapus Event"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
+                    <div className="flex items-center gap-1">
+                      <button
+                        onClick={() => handleOpenEdit(ev)}
+                        className="p-1.5 text-slate-500 hover:text-teal-700 hover:bg-teal-50 rounded-lg transition cursor-pointer"
+                        title="Edit Event & Target Kelas"
+                      >
+                        <Edit2 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={() => {
+                          if (confirm(`Hapus event agenda "${ev.title}"?`)) {
+                            deleteSchoolEvent(ev.event_id);
+                            showNotification('info', `Event "${ev.title}" telah dihapus.`);
+                          }
+                        }}
+                        className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 transition cursor-pointer"
+                        title="Hapus Event"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   )}
                 </div>
               </div>
@@ -532,23 +775,27 @@ export const EventsCalendarView: React.FC = () => {
         </div>
       )}
 
-      {/* CREATE EVENT MODAL */}
-      {isCreateModalOpen && (
+      {/* CREATE & EDIT EVENT MODAL */}
+      {isModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs overflow-y-auto">
-          <div className="bg-white rounded-3xl max-w-xl w-full p-6 shadow-2xl border border-slate-100 space-y-4 my-8">
+          <div className="bg-white rounded-3xl max-w-2xl w-full p-6 shadow-2xl border border-slate-100 space-y-4 my-8 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2.5">
                 <div className="p-2 rounded-xl bg-teal-50 text-teal-700">
-                  <Calendar className="w-5 h-5" />
+                  {editingEvent ? <Edit2 className="w-5 h-5" /> : <Calendar className="w-5 h-5" />}
                 </div>
                 <div>
-                  <h3 className="text-base font-bold text-slate-900">Buat Event / Agenda Sekolah Baru</h3>
-                  <p className="text-xs text-slate-500">Pilih multi-kelas agar notifikasi terkirim otomatis</p>
+                  <h3 className="text-base font-bold text-slate-900">
+                    {editingEvent ? 'Edit Event & Target Kelas Agenda' : 'Buat Event / Agenda Sekolah Baru'}
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Pilih dan tambahkan target kelas sesuai dengan data Manajemen Kelas sekolah
+                  </p>
                 </div>
               </div>
               <button
-                onClick={() => setIsCreateModalOpen(false)}
-                className="text-slate-400 hover:text-slate-600 p-1 cursor-pointer"
+                onClick={() => setIsModalOpen(false)}
+                className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-100 cursor-pointer transition"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -563,17 +810,17 @@ export const EventsCalendarView: React.FC = () => {
                   placeholder="Contoh: Computational Thinking (CT) Challenge Tahap 1"
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-medium text-slate-900 focus:outline-hidden focus:border-teal-600"
+                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-medium text-slate-900 focus:outline-hidden focus:border-teal-600 focus:bg-white"
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Kategori Event *</label>
                   <select
                     value={category}
                     onChange={(e) => setCategory(e.target.value as EventCategory)}
-                    className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-medium text-slate-900 focus:outline-hidden focus:border-teal-600"
+                    className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-medium text-slate-900 focus:outline-hidden focus:border-teal-600 focus:bg-white"
                   >
                     <option value="COMPUTATIONAL_THINKING">Computational Thinking (CT)</option>
                     <option value="FIELDTRIP">Fieldtrip & Kunjungan Industri</option>
@@ -590,7 +837,7 @@ export const EventsCalendarView: React.FC = () => {
                   <select
                     value={assignedTeacherId}
                     onChange={(e) => setAssignedTeacherId(e.target.value)}
-                    className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-medium text-slate-900 focus:outline-hidden focus:border-teal-600"
+                    className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-medium text-slate-900 focus:outline-hidden focus:border-teal-600 focus:bg-white"
                   >
                     {teachersList.map((t) => (
                       <option key={t.id} value={t.id}>
@@ -601,36 +848,292 @@ export const EventsCalendarView: React.FC = () => {
                 </div>
               </div>
 
-              {/* Multi-Select Target Classes */}
-              <div>
-                <label className="block font-bold text-slate-700 mb-1.5">
-                  Target Kelas Siswa (Bisa Pilih Lebih Dari 1 Kelas) *
-                </label>
-                <div className="flex flex-wrap gap-2 p-3 bg-slate-50 border border-slate-200 rounded-xl">
-                  {availableClasses.map((cls) => {
-                    const isSelected = selectedClasses.includes(cls);
+              {/* TARGET KELAS SECTION - DENGAN EDIT, TAMBAH, DAN SINKRONISASI MANAJEMEN KELAS */}
+              <div className="p-4 bg-slate-50/80 border border-slate-200 rounded-2xl space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <label className="block font-bold text-slate-900 text-xs">
+                      Target Kelas Siswa (Pilihan Multi-Kelas) *
+                    </label>
+                    <p className="text-[11px] text-slate-500">
+                      Siswa dari kelas yang dicentang akan otomatis menerima agenda di kalender.
+                    </p>
+                  </div>
+
+                  {/* Summary Counter */}
+                  <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-teal-50 border border-teal-200 text-teal-800 font-bold text-[11px] shrink-0">
+                    <CheckCheck className="w-3.5 h-3.5 text-teal-600" />
+                    <span>
+                      {selectedClasses.length} Kelas Dipilih (~{totalTargetStudents} Siswa)
+                    </span>
+                  </div>
+                </div>
+
+                {/* Selected Classes Tags Preview */}
+                {selectedClasses.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5 p-2 bg-white rounded-xl border border-slate-200">
+                    {selectedClasses.map((cls) => (
+                      <span
+                        key={cls}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold bg-teal-700 text-white shadow-2xs"
+                      >
+                        <span>{cls}</span>
+                        <button
+                          type="button"
+                          onClick={() => toggleClassSelection(cls)}
+                          className="hover:bg-teal-800 rounded-md p-0.5 transition cursor-pointer"
+                          title="Hapus dari target"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-[11px] flex items-center gap-2 font-medium">
+                    <AlertCircle className="w-4 h-4 shrink-0 text-amber-600" />
+                    <span>Belum ada kelas yang dipilih. Silakan centang minimal 1 kelas di bawah.</span>
+                  </div>
+                )}
+
+                {/* Quick Selection Toolbar & Filters */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200/60">
+                  {/* Grade Level Filter Tabs */}
+                  <div className="flex items-center gap-1 bg-slate-200/70 p-1 rounded-xl">
+                    <button
+                      type="button"
+                      onClick={() => setClassGradeFilter('ALL')}
+                      className={`px-2 py-0.5 rounded-lg text-[10px] font-bold transition cursor-pointer ${
+                        classGradeFilter === 'ALL'
+                          ? 'bg-white text-slate-900 shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Semua
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setClassGradeFilter('10')}
+                      className={`px-2 py-0.5 rounded-lg text-[10px] font-bold transition cursor-pointer ${
+                        classGradeFilter === '10'
+                          ? 'bg-white text-teal-800 shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Kelas 10
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setClassGradeFilter('11')}
+                      className={`px-2 py-0.5 rounded-lg text-[10px] font-bold transition cursor-pointer ${
+                        classGradeFilter === '11'
+                          ? 'bg-white text-teal-800 shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Kelas 11
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setClassGradeFilter('12')}
+                      className={`px-2 py-0.5 rounded-lg text-[10px] font-bold transition cursor-pointer ${
+                        classGradeFilter === '12'
+                          ? 'bg-white text-teal-800 shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Kelas 12
+                    </button>
+                  </div>
+
+                  {/* Quick Select Actions */}
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleSelectAllFiltered}
+                      className="px-2 py-1 text-[10px] font-bold text-teal-700 bg-teal-50 hover:bg-teal-100 rounded-lg border border-teal-200 transition cursor-pointer"
+                    >
+                      Pilih Semua Tampil
+                    </button>
+                    {classGradeFilter !== 'ALL' && (
+                      <button
+                        type="button"
+                        onClick={() => handleSelectGrade(classGradeFilter)}
+                        className="px-2 py-1 text-[10px] font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg border border-blue-200 transition cursor-pointer"
+                      >
+                        Pilih Semua Kls {classGradeFilter}
+                      </button>
+                    )}
+                    {selectedClasses.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleClearSelectedClasses}
+                        className="px-2 py-1 text-[10px] font-bold text-rose-700 hover:bg-rose-50 rounded-lg transition cursor-pointer"
+                      >
+                        Reset Pilihan
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Class Search Bar */}
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+                  <input
+                    type="text"
+                    placeholder="Cari kelas (contoh: 10-RPL-1, TKJ, DKV)..."
+                    value={classSearchInput}
+                    onChange={(e) => setClassSearchInput(e.target.value)}
+                    className="w-full pl-8 pr-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:outline-hidden focus:border-teal-500"
+                  />
+                </div>
+
+                {/* Class Chips Grid from Manajemen Kelas */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-48 overflow-y-auto p-1">
+                  {filteredClassList.map((cls) => {
+                    const isSelected = selectedClasses.includes(cls.name);
                     return (
                       <button
-                        key={cls}
+                        key={cls.name}
                         type="button"
-                        onClick={() => toggleClassSelection(cls)}
-                        className={`px-3 py-1.5 rounded-lg font-bold text-xs transition cursor-pointer flex items-center gap-1.5 ${
+                        onClick={() => toggleClassSelection(cls.name)}
+                        className={`p-2.5 rounded-xl text-left border transition cursor-pointer flex items-center justify-between gap-1.5 ${
                           isSelected
-                            ? 'bg-teal-600 text-white shadow-xs'
-                            : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
+                            ? 'bg-teal-50 border-teal-500 text-teal-950 shadow-2xs ring-1 ring-teal-500'
+                            : 'bg-white border-slate-200 hover:border-slate-300 text-slate-800'
                         }`}
                       >
-                        {isSelected && <Check className="w-3.5 h-3.5" />}
-                        <span>{cls}</span>
+                        <div className="min-w-0">
+                          <p className="font-bold text-xs truncate">{cls.name}</p>
+                          <div className="flex items-center gap-1 text-[10px] text-slate-500 truncate mt-0.5">
+                            {cls.studentCount > 0 ? (
+                              <span className="font-medium text-teal-700">{cls.studentCount} Siswa</span>
+                            ) : (
+                              <span>0 Siswa</span>
+                            )}
+                            {cls.major && <span className="truncate">• {cls.major}</span>}
+                          </div>
+                        </div>
+
+                        <div
+                          className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 border transition ${
+                            isSelected
+                              ? 'bg-teal-600 border-teal-600 text-white'
+                              : 'border-slate-300 bg-slate-50'
+                          }`}
+                        >
+                          {isSelected && <Check className="w-3 h-3" />}
+                        </div>
                       </button>
                     );
                   })}
                 </div>
-                <p className="text-[11px] text-slate-500 mt-1">
-                  Siswa yang terdaftar di kelas yang dicentang akan otomatis menerima event di kalender & notifikasi.
-                </p>
+
+                {filteredClassList.length === 0 && (
+                  <p className="text-center py-3 text-xs text-slate-400 italic">
+                    Tidak ditemukan kelas yang cocok dengan pencarian "{classSearchInput}".
+                  </p>
+                )}
+
+                {/* INLINE FORM: TAMBAHKAN KELAS BARU SESUAI MANAJEMEN KELAS */}
+                <div className="pt-2 border-t border-slate-200/70">
+                  {!isAddingNewClass ? (
+                    <button
+                      type="button"
+                      onClick={() => setIsAddingNewClass(true)}
+                      className="inline-flex items-center gap-1.5 text-xs font-bold text-teal-700 hover:text-teal-800 hover:underline cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>+ Tambah Kelas Baru (Langsung Terdaftar ke Manajemen Kelas)</span>
+                    </button>
+                  ) : (
+                    <div className="p-3 bg-white rounded-xl border border-teal-200 space-y-2.5 animate-fadeIn">
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-slate-900 text-xs flex items-center gap-1.5">
+                          <Building2 className="w-3.5 h-3.5 text-teal-600" />
+                          Tambah Kelas Baru ke Kalender & Manajemen Kelas
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setIsAddingNewClass(false)}
+                          className="text-slate-400 hover:text-slate-600"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <div className="sm:col-span-1">
+                          <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Nama Kelas *</label>
+                          <input
+                            type="text"
+                            placeholder="Misal: 10-DKV-1"
+                            value={newClassNameInput}
+                            onChange={(e) => setNewClassNameInput(e.target.value)}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs focus:ring-1 focus:ring-teal-500 font-bold"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Tingkat *</label>
+                          <select
+                            value={newClassGradeInput}
+                            onChange={(e) => setNewClassGradeInput(e.target.value)}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs focus:ring-1 focus:ring-teal-500 font-medium"
+                          >
+                            <option value="10">Kelas 10</option>
+                            <option value="11">Kelas 11</option>
+                            <option value="12">Kelas 12</option>
+                            <option value="Lainnya">Lainnya</option>
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Jurusan / Kejuruan</label>
+                          <input
+                            type="text"
+                            placeholder="Misal: Desain Grafis"
+                            value={newClassMajorInput}
+                            onChange={(e) => setNewClassMajorInput(e.target.value)}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs focus:ring-1 focus:ring-teal-500"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
+                        <label className="flex items-center gap-2 cursor-pointer text-[11px] text-slate-600 font-medium">
+                          <input
+                            type="checkbox"
+                            checked={saveToClassManagement}
+                            onChange={(e) => setSaveToClassManagement(e.target.checked)}
+                            className="rounded text-teal-600 focus:ring-teal-500 w-3.5 h-3.5"
+                          />
+                          <span>Simpan permanen ke database Manajemen Kelas</span>
+                        </label>
+
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setIsAddingNewClass(false)}
+                            className="px-2.5 py-1 text-xs text-slate-600 hover:bg-slate-100 rounded-lg"
+                          >
+                            Batal
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleAddNewClassDirectly}
+                            className="px-3 py-1 bg-teal-600 hover:bg-teal-700 text-white rounded-lg text-xs font-bold shadow-xs cursor-pointer"
+                          >
+                            + Tambahkan Kelas
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
 
+              {/* DATE & TIME SETTINGS */}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Tanggal Mulai *</label>
@@ -639,7 +1142,7 @@ export const EventsCalendarView: React.FC = () => {
                     required
                     value={startDate}
                     onChange={(e) => setStartDate(e.target.value)}
-                    className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-medium text-slate-900 focus:outline-hidden focus:border-teal-600"
+                    className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-medium text-slate-900 focus:outline-hidden focus:border-teal-600 focus:bg-white"
                   />
                 </div>
                 <div>
@@ -649,7 +1152,7 @@ export const EventsCalendarView: React.FC = () => {
                     required
                     value={startTime}
                     onChange={(e) => setStartTime(e.target.value)}
-                    className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-medium text-slate-900 focus:outline-hidden focus:border-teal-600"
+                    className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-medium text-slate-900 focus:outline-hidden focus:border-teal-600 focus:bg-white"
                   />
                 </div>
               </div>
@@ -662,7 +1165,7 @@ export const EventsCalendarView: React.FC = () => {
                     required
                     value={endDate}
                     onChange={(e) => setEndDate(e.target.value)}
-                    className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-medium text-slate-900 focus:outline-hidden focus:border-teal-600"
+                    className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-medium text-slate-900 focus:outline-hidden focus:border-teal-600 focus:bg-white"
                   />
                 </div>
                 <div>
@@ -672,7 +1175,7 @@ export const EventsCalendarView: React.FC = () => {
                     required
                     value={endTime}
                     onChange={(e) => setEndTime(e.target.value)}
-                    className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-medium text-slate-900 focus:outline-hidden focus:border-teal-600"
+                    className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-medium text-slate-900 focus:outline-hidden focus:border-teal-600 focus:bg-white"
                   />
                 </div>
               </div>
@@ -685,7 +1188,7 @@ export const EventsCalendarView: React.FC = () => {
                   placeholder="Contoh: Lab Komputer 1 / Aula Graha Edukasi / PT ABC"
                   value={location}
                   onChange={(e) => setLocation(e.target.value)}
-                  className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-medium text-slate-900 focus:outline-hidden focus:border-teal-600"
+                  className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-medium text-slate-900 focus:outline-hidden focus:border-teal-600 focus:bg-white"
                 />
               </div>
 
@@ -694,26 +1197,26 @@ export const EventsCalendarView: React.FC = () => {
                 <textarea
                   rows={3}
                   required
-                  placeholder="Tuliskan jadwal, instruksi peralatan yang wajib dibawa siswa, dll..."
+                  placeholder="Tuliskan jadwal, instruksi peralatan yang wajib dibawa siswa, modul materi, dll..."
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-medium text-slate-900 focus:outline-hidden focus:border-teal-600"
+                  className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-medium text-slate-900 focus:outline-hidden focus:border-teal-600 focus:bg-white"
                 />
               </div>
 
               <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setIsCreateModalOpen(false)}
+                  onClick={() => setIsModalOpen(false)}
                   className="px-4 py-2.5 rounded-xl border border-slate-200 text-slate-700 font-bold hover:bg-slate-50 cursor-pointer"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold cursor-pointer shadow-sm"
+                  className="px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold cursor-pointer shadow-sm transition"
                 >
-                  Simpan & Terbitkan Event
+                  {editingEvent ? 'Simpan Perubahan Event' : 'Simpan & Terbitkan Event'}
                 </button>
               </div>
             </form>
@@ -741,23 +1244,29 @@ export const EventsCalendarView: React.FC = () => {
             </div>
 
             <div className="space-y-3 text-xs">
-              <div className="flex flex-wrap gap-1.5">
-                <span
-                  className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider border ${
-                    getCategoryMeta(selectedEventDetail.category).color
-                  }`}
-                >
-                  {getCategoryMeta(selectedEventDetail.category).label}
-                </span>
-
-                {selectedEventDetail.target_classes.map((cls) => (
+              <div>
+                <span className="font-bold text-slate-700 block mb-1.5">Kategori & Target Kelas:</span>
+                <div className="flex flex-wrap gap-1.5">
                   <span
-                    key={cls}
-                    className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 text-slate-700"
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider border ${
+                      getCategoryMeta(selectedEventDetail.category).color
+                    }`}
                   >
-                    Kelas: {cls}
+                    {getCategoryMeta(selectedEventDetail.category).label}
                   </span>
-                ))}
+
+                  {selectedEventDetail.target_classes.map((cls) => {
+                    const count = users.filter((u) => u.role === 'STUDENT' && u.classSection === cls).length;
+                    return (
+                      <span
+                        key={cls}
+                        className="px-2.5 py-1 rounded-md text-[10px] font-bold bg-teal-50 text-teal-800 border border-teal-200"
+                      >
+                        Kelas {cls} {count > 0 ? `(${count} siswa)` : ''}
+                      </span>
+                    );
+                  })}
+                </div>
               </div>
 
               <div className="p-3 bg-slate-50 rounded-2xl space-y-2 text-slate-700">
@@ -785,13 +1294,43 @@ export const EventsCalendarView: React.FC = () => {
 
               <div>
                 <h4 className="font-bold text-slate-800 mb-1">Deskripsi Lengkap:</h4>
-                <p className="text-slate-600 leading-relaxed bg-slate-50/50 p-3 rounded-xl border border-slate-100">
+                <p className="text-slate-600 leading-relaxed bg-slate-50/50 p-3 rounded-xl border border-slate-100 whitespace-pre-line">
                   {selectedEventDetail.description}
                 </p>
               </div>
             </div>
 
-            <div className="pt-3 border-t border-slate-100 flex justify-end">
+            <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
+              {canManage ? (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleOpenEdit(selectedEventDetail)}
+                    className="px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs"
+                  >
+                    <Edit2 className="w-3.5 h-3.5" />
+                    <span>Edit Agenda & Target Kelas</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (confirm(`Hapus event "${selectedEventDetail.title}"?`)) {
+                        deleteSchoolEvent(selectedEventDetail.event_id);
+                        setSelectedEventDetail(null);
+                        showNotification('info', `Event telah dihapus.`);
+                      }
+                    }}
+                    className="p-2 text-slate-400 hover:text-rose-600 rounded-xl hover:bg-rose-50 transition cursor-pointer"
+                    title="Hapus Event"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              ) : (
+                <div />
+              )}
+
               <button
                 type="button"
                 onClick={() => setSelectedEventDetail(null)}

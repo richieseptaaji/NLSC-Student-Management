@@ -33,6 +33,7 @@ export const LMSAssignmentsView: React.FC = () => {
     submitLMSAssignment,
     gradeLMSSubmission,
     branding,
+    classes,
   } = useApp();
 
   const isTeacher = currentUser.role === 'TEACHER';
@@ -73,17 +74,20 @@ export const LMSAssignmentsView: React.FC = () => {
   const [inputGrade, setInputGrade] = useState<number>(90);
   const [inputFeedback, setInputFeedback] = useState('');
 
-  // Unique classes list from users
+  // Comprehensive classes list from Manajemen Kelas and users
   const availableClasses = useMemo(() => {
     const list = new Set<string>();
+    classes.forEach((c) => {
+      if (c.name) list.add(c.name.trim());
+    });
     users.forEach((u) => {
-      if (u.classSection) list.add(u.classSection);
+      if (u.classSection) list.add(u.classSection.trim());
     });
     if (list.size === 0) {
       ['11-RPL-A', '11-MM-B', '11-TKJ-1', '10-RPL-1', '12-RPL-1'].forEach((c) => list.add(c));
     }
-    return Array.from(list).sort();
-  }, [users]);
+    return Array.from(list).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  }, [classes, users]);
 
   // Unique subjects
   const availableSubjects = useMemo(() => {

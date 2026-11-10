@@ -1,5 +1,22 @@
 import React, { useState, useRef } from 'react';
-import { Users, Plus, Edit2, Trash2, Shield, Lock, CheckCircle2, Camera, Upload, Image as ImageIcon, Phone } from 'lucide-react';
+import {
+  Users,
+  Plus,
+  Edit2,
+  Trash2,
+  Shield,
+  Lock,
+  CheckCircle2,
+  Camera,
+  Upload,
+  Image as ImageIcon,
+  Phone,
+  KeyRound,
+  RotateCcw,
+  Copy,
+  Check,
+  Sparkles,
+} from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { DataTable, Column } from '../common/DataTable';
 import { StatusBadge } from '../common/StatusBadge';
@@ -8,11 +25,17 @@ import { User, UserRole } from '../../types';
 import { UserAvatar } from '../common/UserAvatar';
 
 export const AdminUsersDirectoryView: React.FC = () => {
-  const { users, currentUser, saveUser, deleteUser, classes, customRoles, getRoleDisplayName } = useApp();
+  const { users, currentUser, saveUser, deleteUser, resetUserPassword, classes, customRoles, getRoleDisplayName } = useApp();
 
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [userToDelete, setUserToDelete] = useState<User | null>(null);
+
+  // Reset Password State
+  const [userToReset, setUserToReset] = useState<User | null>(null);
+  const [isResetting, setIsResetting] = useState(false);
+  const [resetSuccessData, setResetSuccessData] = useState<{ user: User; defaultPassword: string } | null>(null);
+  const [isCopied, setIsCopied] = useState(false);
 
   // Form state
   const [name, setName] = useState('');
@@ -61,6 +84,32 @@ export const AdminUsersDirectoryView: React.FC = () => {
     setPhone(u.phone || '');
     setErrorMsg('');
     setIsModalOpen(true);
+  };
+
+  const handleOpenReset = (u: User) => {
+    setUserToReset(u);
+    setResetSuccessData(null);
+    setIsCopied(false);
+  };
+
+  const handleConfirmReset = async () => {
+    if (!userToReset) return;
+    setIsResetting(true);
+    try {
+      await resetUserPassword(userToReset.id, '1234');
+      setResetSuccessData({ user: userToReset, defaultPassword: '1234' });
+    } catch (err: any) {
+      alert(err?.message || 'Gagal mereset kata sandi akun.');
+    } finally {
+      setIsResetting(false);
+    }
+  };
+
+  const handleCopyCredentials = (userName: string, userEmail: string, pass: string) => {
+    const text = `Kredensial Akun Institusi:\nNama: ${userName}\nEmail / Username: ${userEmail}\nKata Sandi Default Baru: ${pass}\n\nSilakan masuk dan segera ubah kata sandi melalui menu profil Anda.`;
+    navigator.clipboard.writeText(text);
+    setIsCopied(true);
+    setTimeout(() => setIsCopied(false), 2500);
   };
 
   const handlePhotoFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -229,11 +278,29 @@ export const AdminUsersDirectoryView: React.FC = () => {
 
             <button
               onClick={() => handleOpenEdit(u)}
-              className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-600 cursor-pointer"
+              className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-600 cursor-pointer transition"
               title="Edit Data Pengguna"
             >
               <Edit2 className="w-3.5 h-3.5" />
             </button>
+
+            {/* Reset Password Action for Superadmin */}
+            {isSuper ? (
+              <span
+                className="p-1.5 rounded-lg bg-slate-100 text-slate-400 cursor-not-allowed"
+                title="Kata sandi Super Administrator Sistem dilindungi"
+              >
+                <Lock className="w-3.5 h-3.5" />
+              </span>
+            ) : (
+              <button
+                onClick={() => handleOpenReset(u)}
+                className="p-1.5 rounded-lg border border-amber-200 bg-amber-50/50 hover:bg-amber-100 text-amber-700 transition cursor-pointer"
+                title="Reset Password Akun ke Default (1234)"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+              </button>
+            )}
 
             {isSuper ? (
               <span
@@ -543,6 +610,36 @@ export const AdminUsersDirectoryView: React.FC = () => {
               </div>
             )}
 
+            {selectedUser && !isSelectedSuperAdmin && (
+              <div className="p-3.5 bg-amber-50/70 border border-amber-200 rounded-2xl flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="p-2 rounded-xl bg-amber-100 text-amber-700 shrink-0">
+                    <KeyRound className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <p className="font-bold text-amber-900 text-xs">Reset Kata Sandi Akun</p>
+                    <p className="text-[11px] text-amber-700">
+                      {selectedUser.passwordResetAt
+                        ? `Terakhir direset: ${new Date(selectedUser.passwordResetAt).toLocaleDateString('id-ID')}`
+                        : 'Pemilik akun lupa kata sandi? Reset langsung ke default "1234"'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const u = selectedUser;
+                    setIsModalOpen(false);
+                    handleOpenReset(u);
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs transition flex items-center gap-1.5 shadow-2xs shrink-0 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Reset ke 1234</span>
+                </button>
+              </div>
+            )}
+
             <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
               <button
                 type="button"
@@ -594,6 +691,162 @@ export const AdminUsersDirectoryView: React.FC = () => {
                 Hapus Akun
               </button>
             </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Superadmin Reset Password Modal */}
+      {userToReset && (
+        <Modal
+          isOpen={true}
+          onClose={() => {
+            setUserToReset(null);
+            setResetSuccessData(null);
+          }}
+          title={resetSuccessData ? 'Kata Sandi Berhasil Direset' : 'Reset Kata Sandi Akun Pengguna'}
+          subtitle={
+            resetSuccessData
+              ? `Kredensial baru siap dibagikan kepada ${resetSuccessData.user.name}`
+              : `Pengaturan kata sandi default untuk ${userToReset.name}`
+          }
+          maxWidth="sm"
+        >
+          <div className="space-y-4 text-xs">
+            {resetSuccessData ? (
+              <div className="space-y-4">
+                <div className="p-4 bg-emerald-50/80 border border-emerald-200 rounded-2xl flex items-start gap-3">
+                  <div className="p-2 rounded-xl bg-emerald-100 text-emerald-700 shrink-0">
+                    <CheckCircle2 className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h4 className="font-bold text-emerald-950 text-xs">Reset Berhasil!</h4>
+                    <p className="text-[11px] text-emerald-800 mt-0.5 leading-relaxed">
+                      Kata sandi akun <strong>{resetSuccessData.user.name}</strong> telah berhasil direset ke kata sandi default sistem:
+                    </p>
+                    <div className="mt-2 inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-100/90 border border-emerald-300/80 font-mono font-black text-sm text-emerald-900 tracking-wider">
+                      <KeyRound className="w-4 h-4 text-emerald-700" />
+                      <span>{resetSuccessData.defaultPassword}</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Account Summary Card */}
+                <div className="p-3.5 bg-slate-50 border border-slate-200/80 rounded-2xl space-y-2">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-slate-500 font-medium">Nama Pengguna:</span>
+                    <span className="font-bold text-slate-900">{resetSuccessData.user.name}</span>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-slate-500 font-medium">Email / ID Login:</span>
+                    <span className="font-mono font-bold text-slate-800">
+                      {resetSuccessData.user.email || resetSuccessData.user.username}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-slate-500 font-medium">Peran:</span>
+                    <span className="font-semibold text-slate-700">
+                      {getRoleDisplayName(resetSuccessData.user.role)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] pt-1 border-t border-slate-200/60">
+                    <span className="text-slate-500 font-medium">Kata Sandi Default Baru:</span>
+                    <span className="font-mono font-black text-teal-800 bg-teal-50 px-2 py-0.5 rounded-md border border-teal-200">
+                      {resetSuccessData.defaultPassword}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="p-3 bg-blue-50/60 border border-blue-200/70 rounded-xl text-[11px] text-blue-800 leading-relaxed">
+                  💡 Pemilik akun dapat langsung masuk dengan email dan kata sandi <strong className="font-mono">1234</strong>. Setelah masuk, disarankan bagi pemilik akun untuk mengubah kata sandi baru melalui menu Profil.
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleCopyCredentials(
+                        resetSuccessData.user.name,
+                        resetSuccessData.user.email || resetSuccessData.user.username || '',
+                        resetSuccessData.defaultPassword
+                      )
+                    }
+                    className="flex-1 py-2.5 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer"
+                  >
+                    {isCopied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{isCopied ? 'Kredensial Tersalin!' : 'Salin Kredensial (WhatsApp / SMS)'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUserToReset(null);
+                      setResetSuccessData(null);
+                    }}
+                    className="py-2.5 px-4 rounded-xl border border-slate-200 text-slate-700 font-bold hover:bg-slate-100 transition cursor-pointer text-center"
+                  >
+                    Tutup
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {/* User card info */}
+                <div className="p-3 bg-slate-50 border border-slate-200/80 rounded-2xl flex items-center gap-3">
+                  <UserAvatar user={userToReset} size="md" />
+                  <div className="min-w-0 flex-1">
+                    <p className="font-bold text-slate-900 text-xs truncate">{userToReset.name}</p>
+                    <p className="text-[11px] text-slate-500 font-mono truncate">
+                      {userToReset.username ? `User: ${userToReset.username}` : userToReset.email}
+                    </p>
+                    <div className="flex items-center gap-1.5 mt-1">
+                      <StatusBadge status={userToReset.role} type="role" />
+                      {userToReset.classSection && (
+                        <span className="text-[10px] bg-slate-200 text-slate-700 font-bold px-1.5 py-0.2 rounded-md">
+                          {userToReset.classSection}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Reset Warning & Explanation */}
+                <div className="p-4 bg-amber-50/90 border border-amber-200 rounded-2xl space-y-2">
+                  <div className="flex items-center gap-2 text-amber-900 font-bold text-xs">
+                    <KeyRound className="w-4 h-4 text-amber-700 shrink-0" />
+                    <span>Kata Sandi Default Baru: <code className="bg-amber-100 px-2 py-0.5 rounded-md font-mono text-sm">1234</code></span>
+                  </div>
+                  <p className="text-[11px] text-amber-800 leading-relaxed">
+                    Tindakan ini akan mereset kata sandi akun pengguna menjadi <strong>"1234"</strong>. Gunakan fitur ini jika pemilik akun lupa kata sandi.
+                  </p>
+                  <p className="text-[10px] text-amber-700 leading-relaxed">
+                    Setelah berhasil masuk dengan kata sandi <strong>1234</strong>, pengguna dapat memperbarui kata sandi mandiri di menu Profil.
+                  </p>
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                  <button
+                    type="button"
+                    disabled={isResetting}
+                    onClick={() => setUserToReset(null)}
+                    className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 font-semibold cursor-pointer hover:bg-slate-50 transition disabled:opacity-50"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isResetting}
+                    onClick={handleConfirmReset}
+                    className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold transition flex items-center gap-1.5 shadow-2xs cursor-pointer disabled:opacity-50"
+                  >
+                    {isResetting ? (
+                      <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                    ) : (
+                      <RotateCcw className="w-3.5 h-3.5" />
+                    )}
+                    <span>{isResetting ? 'Mereset...' : 'Ya, Reset ke 1234'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </Modal>
       )}

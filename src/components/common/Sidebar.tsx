@@ -24,6 +24,7 @@ import {
   Calendar,
   Clock,
   GraduationCap,
+  RefreshCw,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { UserAvatar } from './UserAvatar';
@@ -65,6 +66,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     availableFeatures,
     setIsLogoutModalOpen,
     setIsProfileModalOpen,
+    setIsSyncModalOpen,
   } = useApp();
 
   const isSidebarOpen = isOpen ?? isMobileOpen ?? false;
@@ -342,6 +344,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
             >
               <UserCog className="w-3.5 h-3.5 text-teal-600" />
               <span>Kelola Profil & Foto</span>
+            </button>
+
+            <button
+              id="btn-sidebar-sync"
+              type="button"
+              onClick={() => setIsSyncModalOpen(true)}
+              className="w-full py-1.5 px-2.5 rounded-lg bg-slate-100 hover:bg-blue-50 hover:border-blue-300 text-slate-700 hover:text-blue-800 border border-slate-200 text-[11px] font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
+              title="Pusat Sinkronisasi & Migrasi Data Antar Perangkat"
+            >
+              <RefreshCw className="w-3.5 h-3.5 text-blue-600" />
+              <span>Sinkronisasi Data HP/Laptop</span>
             </button>
           </div>
         </div>

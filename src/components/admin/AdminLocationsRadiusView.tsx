@@ -3,7 +3,7 @@ import { MapPin, Plus, Edit2, Trash2, Navigation, Building2, CheckCircle2 } from
 import { useApp } from '../../context/AppContext';
 import { Modal } from '../common/Modal';
 import { HostLocation } from '../../types';
-import { formatDistance } from '../../utils/geo';
+import { formatDistance, getCurrentCoordinates } from '../../utils/geo';
 
 export const AdminLocationsRadiusView: React.FC = () => {
   const { locations, saveLocation, deleteLocation, placements } = useApp();
@@ -189,29 +189,51 @@ export const AdminLocationsRadiusView: React.FC = () => {
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">Latitude Coordinate *</label>
-                <input
-                  type="number"
-                  step="any"
-                  required
-                  value={latitude}
-                  onChange={(e) => setLatitude(Number(e.target.value))}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono"
-                />
+            <div className="pt-1">
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="font-bold text-slate-700">GPS Coordinates *</span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const coords = await getCurrentCoordinates();
+                      setLatitude(Number(coords.latitude.toFixed(6)));
+                      setLongitude(Number(coords.longitude.toFixed(6)));
+                    } catch (err: any) {
+                      alert(err.message || 'Gagal membaca koordinat GPS perangkat');
+                    }
+                  }}
+                  className="text-[11px] px-2.5 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 font-bold flex items-center gap-1 transition"
+                >
+                  <Navigation className="w-3 h-3 text-teal-700" />
+                  <span>Ambil GPS Saya Saat Ini</span>
+                </button>
               </div>
 
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">Longitude Coordinate *</label>
-                <input
-                  type="number"
-                  step="any"
-                  required
-                  value={longitude}
-                  onChange={(e) => setLongitude(Number(e.target.value))}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono"
-                />
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">Latitude *</label>
+                  <input
+                    type="number"
+                    step="any"
+                    required
+                    value={latitude}
+                    onChange={(e) => setLatitude(Number(e.target.value))}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">Longitude *</label>
+                  <input
+                    type="number"
+                    step="any"
+                    required
+                    value={longitude}
+                    onChange={(e) => setLongitude(Number(e.target.value))}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono"
+                  />
+                </div>
               </div>
             </div>
 

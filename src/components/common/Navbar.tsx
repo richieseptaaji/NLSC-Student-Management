@@ -10,6 +10,7 @@ import {
   Layers,
   LogOut,
   Camera,
+  RefreshCw,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { UserRole } from '../../types';
@@ -40,6 +41,8 @@ export const Navbar: React.FC<NavbarProps> = ({
     setIsLogoutModalOpen,
     setIsProfileModalOpen,
     realLogout,
+    isFirestoreQuotaExceeded,
+    setIsSyncModalOpen,
   } = useApp();
 
   const handleToggleMenu = () => {
@@ -151,6 +154,22 @@ export const Navbar: React.FC<NavbarProps> = ({
 
         {/* Right Side Controls */}
         <div className="flex items-center gap-2 md:gap-3">
+          {/* Cloud Sync Status / Multi-Device Trigger */}
+          <button
+            onClick={() => setIsSyncModalOpen(true)}
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer border ${
+              isFirestoreQuotaExceeded
+                ? 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100 animate-pulse'
+                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+            }`}
+            title="Pusat Sinkronisasi Multi-Perangkat (HP & Laptop)"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isFirestoreQuotaExceeded ? 'text-amber-600' : 'text-teal-600'}`} />
+            <span className="hidden sm:inline">
+              {isFirestoreQuotaExceeded ? 'Sync Tertunda' : 'Sync Multi-Device'}
+            </span>
+          </button>
+
           {/* Chat Button */}
           <button
             onClick={handleOpenChat}

@@ -63,6 +63,9 @@ import { AdminAuditLogsView } from './components/admin/AdminAuditLogsView';
 import { AdminMentorAssignmentView } from './components/admin/AdminMentorAssignmentView';
 import { AdminClassesManagementView } from './components/admin/AdminClassesManagementView';
 import { AdminRolesManagementView } from './components/admin/AdminRolesManagementView';
+import { AdminAttendanceView } from './components/admin/AdminAttendanceView';
+import { SyncStatusBanner } from './components/common/SyncStatusBanner';
+import { DataSyncModal } from './components/common/DataSyncModal';
 
 const MainLayout: React.FC = () => {
   const {
@@ -187,7 +190,7 @@ const MainLayout: React.FC = () => {
         case 'visits':
           return <CsiVisitsView />;
         case 'attendance':
-          return <TeacherAttendanceView />;
+          return <AdminAttendanceView />;
         case 'reports':
           return <TeacherReportsView />;
         case 'incidents':
@@ -211,7 +214,7 @@ const MainLayout: React.FC = () => {
         case 'arrival-slips':
           return <StudentArrivalSlipsView />;
         case 'attendance':
-          return <TeacherAttendanceView />;
+          return <AdminAttendanceView />;
         case 'incidents':
           return <CsiIncidentsView />;
         case 'hosts':
@@ -251,7 +254,7 @@ const MainLayout: React.FC = () => {
         case 'visits':
           return <CsiVisitsView />;
         case 'attendance':
-          return <TeacherAttendanceView />;
+          return <AdminAttendanceView />;
         case 'incidents':
           return <CsiIncidentsView />;
         case 'users':
@@ -307,6 +310,9 @@ const MainLayout: React.FC = () => {
         onOpenChat={() => setIsChatOpen(true)}
       />
 
+      {/* Cloud Sync Status / Quota Alert Banner */}
+      <SyncStatusBanner />
+
       <div className="flex-1 flex overflow-hidden">
         {/* Responsive Sidebar Navigation */}
         <Sidebar
@@ -350,6 +356,9 @@ const MainLayout: React.FC = () => {
         isOpen={isProfileModalOpen}
         onClose={() => setIsProfileModalOpen(false)}
       />
+
+      {/* Multi-Device Data Sync & Migration Modal */}
+      <DataSyncModal />
     </div>
   );
 };

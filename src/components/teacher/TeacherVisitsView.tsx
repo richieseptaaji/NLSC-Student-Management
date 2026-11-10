@@ -71,18 +71,6 @@ export const TeacherVisitsView: React.FC = () => {
     }
   };
 
-  const handleSimulateGPS = () => {
-    if (!activeVisit) return;
-    const hostLoc = locations.find((l) => l.host_id === activeVisit.host_id);
-    if (hostLoc) {
-      const lat = hostLoc.latitude + 0.0001;
-      const lng = hostLoc.longitude + 0.0001;
-      setVerifiedGps({ lat, lng });
-      setDistanceMeters(14);
-      setGpsError(null);
-    }
-  };
-
   const handleCompleteVisit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeVisit) return;
@@ -227,17 +215,10 @@ export const TeacherVisitsView: React.FC = () => {
                     type="button"
                     onClick={handleVerifyGPS}
                     disabled={isGpsVerifying}
-                    className="flex-1 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl text-xs flex items-center justify-center gap-2"
+                    className="w-full py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl text-xs flex items-center justify-center gap-2 shadow-xs transition disabled:opacity-50"
                   >
                     <Navigation className="w-3.5 h-3.5" />
-                    <span>{isGpsVerifying ? 'Checking GPS...' : 'Acquire My GPS at Host'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleSimulateGPS}
-                    className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl text-xs"
-                  >
-                    Simulate (At Host)
+                    <span>{isGpsVerifying ? 'Checking GPS Signal...' : 'Acquire My Real GPS Location'}</span>
                   </button>
                 </div>
               )}

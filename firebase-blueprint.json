@@ -1,0 +1,121 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "User profile with role-based access in the school & internship platform",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique identifier for user" },
+        "name": { "type": "string", "description": "Full name of the user" },
+        "email": { "type": "string", "description": "Email address" },
+        "role": { "type": "string", "description": "User role: STUDENT, TEACHER, HOST_SUPERVISOR, CSI, PRINCIPAL, SUPER_ADMIN" },
+        "avatar": { "type": "string", "description": "Avatar image URL or placeholder" }
+      },
+      "required": ["id", "name", "email", "role"]
+    },
+    "HostLocation": {
+      "title": "HostLocation",
+      "description": "Geofenced workplace or campus location for physical attendance auditing",
+      "type": "object",
+      "properties": {
+        "location_id": { "type": "string", "description": "Location identifier" },
+        "host_id": { "type": "string", "description": "Host company or campus identifier" },
+        "host_name": { "type": "string", "description": "Display name of host company or campus" },
+        "latitude": { "type": "number", "description": "GPS latitude coordinate" },
+        "longitude": { "type": "number", "description": "GPS longitude coordinate" },
+        "radius_meters": { "type": "number", "description": "Allowed geofencing perimeter radius in meters" },
+        "address": { "type": "string", "description": "Physical street address" },
+        "status": { "type": "string", "description": "ACTIVE or INACTIVE" }
+      },
+      "required": ["location_id", "host_id", "host_name", "latitude", "longitude", "radius_meters"]
+    },
+    "Program": {
+      "title": "Program",
+      "description": "School daily activity, internship, or special education program",
+      "type": "object",
+      "properties": {
+        "program_id": { "type": "string", "description": "Program identifier" },
+        "program_name": { "type": "string", "description": "Display name of program" },
+        "program_type": { "type": "string", "description": "SCHOOL_DAILY or INTERNSHIP" },
+        "academic_year": { "type": "string", "description": "Academic year" },
+        "attendance_enabled": { "type": "boolean", "description": "Whether attendance tracking is active" },
+        "location_required": { "type": "boolean", "description": "Whether GPS verification is required" },
+        "radius_limit": { "type": "number", "description": "Maximum allowable distance in meters" }
+      },
+      "required": ["program_id", "program_name", "program_type"]
+    },
+    "Placement": {
+      "title": "Placement",
+      "description": "Student assignment to an internship host company, supervisor, and teacher mentor",
+      "type": "object",
+      "properties": {
+        "placement_id": { "type": "string", "description": "Placement identifier" },
+        "student_id": { "type": "string", "description": "ID of enrolled student" },
+        "student_name": { "type": "string", "description": "Name of student" },
+        "host_id": { "type": "string", "description": "ID of assigned host company" },
+        "host_name": { "type": "string", "description": "Name of assigned host company" },
+        "status": { "type": "string", "description": "ACTIVE, COMPLETED, or TERMINATED" }
+      },
+      "required": ["placement_id", "student_id", "host_id", "status"]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Daily verified physical presence record with GPS coordinates, distance, and photo watermark",
+      "type": "object",
+      "properties": {
+        "attendance_id": { "type": "string", "description": "Unique record identifier" },
+        "student_id": { "type": "string", "description": "ID of student" },
+        "student_name": { "type": "string", "description": "Name of student" },
+        "date": { "type": "string", "description": "Date formatted YYYY-MM-DD" },
+        "check_in_time": { "type": "string", "description": "Check-in time HH:MM:SS" },
+        "check_out_time": { "type": "string", "description": "Check-out time HH:MM:SS" },
+        "attendance_context": { "type": "string", "description": "SCHOOL_DAILY or INTERNSHIP" },
+        "status": { "type": "string", "description": "PRESENT, LATE, ABSENT, or EXCUSED" },
+        "latitude": { "type": "number", "description": "Verified latitude" },
+        "longitude": { "type": "number", "description": "Verified longitude" },
+        "photo_url": { "type": "string", "description": "Data URL or storage URL of live photo" }
+      },
+      "required": ["attendance_id", "student_id", "date", "status", "attendance_context"]
+    },
+    "SystemSettings": {
+      "title": "SystemSettings",
+      "description": "Global system parameters and campus GPS coordinates configured by SuperAdmin",
+      "type": "object",
+      "properties": {
+        "school_latitude": { "type": "number", "description": "Main campus latitude" },
+        "school_longitude": { "type": "number", "description": "Main campus longitude" },
+        "school_radius_meters": { "type": "number", "description": "Main campus geofence radius" },
+        "school_address": { "type": "string", "description": "Main campus physical address" },
+        "default_radius_meters": { "type": "number", "description": "Default radius for new host locations" },
+        "late_threshold_minutes": { "type": "number", "description": "Late arrival cutoff" }
+      },
+      "required": ["school_latitude", "school_longitude", "school_radius_meters"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "#/entities/User",
+      "description": "User profiles and credentials"
+    },
+    "/locations/{locationId}": {
+      "schema": "#/entities/HostLocation",
+      "description": "Geofencing locations and coordinate points"
+    },
+    "/programs/{programId}": {
+      "schema": "#/entities/Program",
+      "description": "Academic and internship programs"
+    },
+    "/placements/{placementId}": {
+      "schema": "#/entities/Placement",
+      "description": "Student internship assignments"
+    },
+    "/attendance/{attendanceId}": {
+      "schema": "#/entities/AttendanceRecord",
+      "description": "Attendance presence logs"
+    },
+    "/system_settings/global": {
+      "schema": "#/entities/SystemSettings",
+      "description": "Global operational and campus coordinate settings"
+    }
+  }
+}

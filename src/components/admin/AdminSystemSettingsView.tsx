@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
 import { Settings, Save, Check, ShieldAlert, Sliders, Clock, MapPin, HardDrive, RefreshCw } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
+import { getCurrentCoordinates } from '../../utils/geo';
 
 export const AdminSystemSettingsView: React.FC = () => {
-  const { systemSettings, updateSystemSettings, resetAllDataToDefaults } = useApp();
+  const { systemSettings, updateSystemSettings, resetAllDataToDefaults, branding } = useApp();
 
+  const [schoolName, setSchoolName] = useState(systemSettings?.school_name || branding?.school_name || 'Kampus Utama SMK');
   const [defaultRadius, setDefaultRadius] = useState(systemSettings?.default_radius_meters ?? 1000);
   const [maxUploadSize, setMaxUploadSize] = useState(systemSettings?.max_upload_size_mb ?? 15);
   const [lateThreshold, setLateThreshold] = useState(systemSettings?.late_threshold_minutes ?? 30);
@@ -24,6 +26,7 @@ export const AdminSystemSettingsView: React.FC = () => {
 
   React.useEffect(() => {
     if (systemSettings) {
+      setSchoolName(systemSettings.school_name || branding?.school_name || 'Kampus Utama SMK');
       setDefaultRadius(systemSettings.default_radius_meters ?? 1000);
       setMaxUploadSize(systemSettings.max_upload_size_mb ?? 15);
       setLateThreshold(systemSettings.late_threshold_minutes ?? 30);
@@ -36,11 +39,12 @@ export const AdminSystemSettingsView: React.FC = () => {
       setSchoolAddress(systemSettings.school_address || '100 Academy Blvd, Central Campus');
       setAntiSpoofingAccuracy(systemSettings.anti_spoofing_warning_accuracy_meters ?? 50);
     }
-  }, [systemSettings]);
+  }, [systemSettings, branding]);
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     updateSystemSettings({
+      school_name: schoolName,
       default_radius_meters: Number(defaultRadius),
       max_upload_size_mb: Number(maxUploadSize),
       late_threshold_minutes: Number(lateThreshold),
@@ -155,51 +159,90 @@ export const AdminSystemSettingsView: React.FC = () => {
             </div>
           </div>
 
-          {/* Main Campus Coordinates */}
+          {/* Main Campus Name, Coordinates & Geofencing */}
           <div className="pt-4 border-t border-slate-100">
-            <h3 className="font-bold text-sm text-slate-900 mb-3 flex items-center gap-2">
-              <Clock className="w-4 h-4 text-teal-600" />
-              <span>Titik Koordinat Kampus Utama Sekolah</span>
-            </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">Latitude Kampus</label>
-                <input
-                  type="number"
-                  step="any"
-                  value={schoolLatitude}
-                  onChange={(e) => setSchoolLatitude(Number(e.target.value))}
-                  className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono"
-                />
-              </div>
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">Longitude Kampus</label>
-                <input
-                  type="number"
-                  step="any"
-                  value={schoolLongitude}
-                  onChange={(e) => setSchoolLongitude(Number(e.target.value))}
-                  className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono"
-                />
-              </div>
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">Radius Kampus (Meter)</label>
-                <input
-                  type="number"
-                  value={schoolRadius}
-                  onChange={(e) => setSchoolRadius(Number(e.target.value))}
-                  className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono"
-                />
-              </div>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+              <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
+                <Clock className="w-4 h-4 text-teal-600" />
+                <span>Kampus Utama Sekolah & Titik Geofencing</span>
+              </h3>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const coords = await getCurrentCoordinates();
+                    setSchoolLatitude(Number(coords.latitude.toFixed(6)));
+                    setSchoolLongitude(Number(coords.longitude.toFixed(6)));
+                  } catch (err: any) {
+                    alert(err.message || 'Gagal mendeteksi lokasi GPS');
+                  }
+                }}
+                className="text-[11px] px-3 py-1.5 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 font-bold flex items-center gap-1.5 transition self-start sm:self-auto"
+              >
+                <MapPin className="w-3.5 h-3.5 text-teal-700" />
+                <span>Ambil GPS Lokasi Saya Saat Ini</span>
+              </button>
             </div>
-            <div className="mt-3">
-              <label className="block font-bold text-slate-700 mb-1">Alamat Kampus Utama</label>
-              <input
-                type="text"
-                value={schoolAddress}
-                onChange={(e) => setSchoolAddress(e.target.value)}
-                className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-800"
-              />
+
+            <div className="space-y-3">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Nama Kampus Utama / Sekolah (Tampil Saat Presensi Harian) *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={schoolName}
+                  onChange={(e) => setSchoolName(e.target.value)}
+                  placeholder="e.g. SMK Negeri 1 Jakarta / Kampus Utama SMK"
+                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900"
+                />
+                <span className="text-[10px] text-slate-500">
+                  Nama ini langsung muncul saat siswa melakukan Presensi Harian Sekolah.
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Latitude Kampus</label>
+                  <input
+                    type="number"
+                    step="any"
+                    value={schoolLatitude}
+                    onChange={(e) => setSchoolLatitude(Number(e.target.value))}
+                    className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Longitude Kampus</label>
+                  <input
+                    type="number"
+                    step="any"
+                    value={schoolLongitude}
+                    onChange={(e) => setSchoolLongitude(Number(e.target.value))}
+                    className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Radius Kampus (Meter)</label>
+                  <input
+                    type="number"
+                    value={schoolRadius}
+                    onChange={(e) => setSchoolRadius(Number(e.target.value))}
+                    className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Alamat Kampus Utama</label>
+                <input
+                  type="text"
+                  value={schoolAddress}
+                  onChange={(e) => setSchoolAddress(e.target.value)}
+                  className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-800"
+                />
+              </div>
             </div>
           </div>
 

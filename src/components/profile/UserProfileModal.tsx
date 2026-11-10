@@ -11,6 +11,10 @@ import {
   CheckCircle2,
   AlertCircle,
   X,
+  Lock,
+  Eye,
+  EyeOff,
+  KeyRound,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { Modal } from '../common/Modal';
@@ -28,6 +32,9 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ isOpen, onCl
   const [phone, setPhone] = useState(currentUser?.phone || '');
   const [avatar, setAvatar] = useState(currentUser?.avatar || '');
   const [avatarUrlInput, setAvatarUrlInput] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [isProcessingImage, setIsProcessingImage] = useState(false);
   const [successMsg, setSuccessMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
@@ -40,6 +47,9 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ isOpen, onCl
       setPhone(currentUser.phone || '');
       setAvatar(currentUser.avatar || '');
       setAvatarUrlInput('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setShowPassword(false);
       setSuccessMsg('');
       setErrorMsg('');
     }
@@ -129,15 +139,29 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ isOpen, onCl
       return;
     }
 
+    if (newPassword.trim()) {
+      if (newPassword.trim().length < 4) {
+        setErrorMsg('Kata sandi baru minimal 4 karakter.');
+        return;
+      }
+      if (newPassword !== confirmPassword) {
+        setErrorMsg('Konfirmasi kata sandi tidak cocok. Silakan ketik ulang kata sandi dengan benar.');
+        return;
+      }
+    }
+
     try {
-      saveUser({
+      const updatedUserPayload = {
         ...currentUser,
         name: name.trim(),
         phone: phone.trim() || undefined,
         avatar: avatar || undefined,
-      });
+        ...(newPassword.trim() ? { password: newPassword.trim(), passwordResetAt: undefined } : {}),
+      };
 
-      setSuccessMsg('Profil dan foto berhasil diperbarui!');
+      saveUser(updatedUserPayload);
+
+      setSuccessMsg(newPassword.trim() ? 'Profil dan kata sandi baru berhasil disimpan!' : 'Profil dan foto berhasil diperbarui!');
       setTimeout(() => {
         setSuccessMsg('');
         onClose();
@@ -314,6 +338,76 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ isOpen, onCl
                 />
               </div>
             </div>
+          </div>
+
+          {/* Change Password Section */}
+          <div className="p-3.5 bg-slate-50 border border-slate-200/80 rounded-2xl space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <div className="p-1.5 rounded-lg bg-teal-100 text-teal-800">
+                  <KeyRound className="w-3.5 h-3.5" />
+                </div>
+                <span className="font-bold text-slate-800 text-xs">Keamanan & Kata Sandi Akun</span>
+              </div>
+              {currentUser?.passwordResetAt && (
+                <span className="text-[10px] font-bold text-amber-700 bg-amber-100/80 px-2 py-0.5 rounded-full">
+                  Password Direset Admin
+                </span>
+              )}
+            </div>
+
+            {currentUser?.passwordResetAt && (
+              <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-800 flex items-start gap-2">
+                <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                <span>
+                  Kata sandi akun Anda baru saja direset ke default (<strong className="font-mono">1234</strong>). Sangat dianjurkan untuk membuat kata sandi baru pribadi Anda di bawah ini.
+                </span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  Kata Sandi Baru
+                </label>
+                <div className="relative">
+                  <Lock className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    placeholder="Minimal 4 karakter"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    className="w-full pl-9 pr-8 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:ring-2 focus:ring-teal-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword(!showPassword)}
+                    className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  Konfirmasi Kata Sandi Baru
+                </label>
+                <div className="relative">
+                  <Lock className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    placeholder="Ketik ulang kata sandi"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    className="w-full pl-9 pr-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:ring-2 focus:ring-teal-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+            </div>
+            <p className="text-[10px] text-slate-400">
+              Kosongkan jika tidak ingin mengubah kata sandi saat ini.
+            </p>
           </div>
 
           <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between">

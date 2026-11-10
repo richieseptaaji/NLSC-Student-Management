@@ -104,6 +104,8 @@ export interface User {
   name: string;
   email: string;
   username?: string;
+  password?: string; // Stored credential for institutional & multi-device fallback
+  passwordResetAt?: string; // Timestamp when password was reset by administrator
   role: UserRole;
   avatar?: string;
   phone?: string;
@@ -197,6 +199,10 @@ export interface AttendanceRecord {
   date: string; // YYYY-MM-DD
   check_in_time: string; // HH:mm:ss
   check_out_time?: string;
+  check_out_latitude?: number;
+  check_out_longitude?: number;
+  check_out_gps_accuracy?: number;
+  check_out_photo_url?: string;
   latitude?: number;
   longitude?: number;
   gps_accuracy?: number;
@@ -402,6 +408,8 @@ export interface AuditLog {
 }
 
 export interface SystemSettings {
+  school_name?: string;
+  default_host_name?: string;
   default_radius_meters: number;
   max_upload_size_mb: number;
   allowed_file_types: string[];

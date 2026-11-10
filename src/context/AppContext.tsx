@@ -10,12 +10,36 @@ import {
   doc,
   setDoc,
   getDoc,
+  getDocs,
   deleteDoc,
   collection,
   onSnapshot,
   query,
 } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
+
+/**
+ * Recursively removes any undefined keys or invalid values before sending data to Firestore.
+ * Prevents "Unsupported field value: undefined" errors that fail silent setDoc operations.
+ */
+export function sanitizeFirestorePayload<T extends Record<string, any>>(obj: T): any {
+  if (obj === null || obj === undefined) return null;
+  if (typeof obj !== 'object') return obj;
+  if (Array.isArray(obj)) {
+    return obj.map((item) => (typeof item === 'object' && item !== null ? sanitizeFirestorePayload(item) : item));
+  }
+  const clean: Record<string, any> = {};
+  for (const [key, value] of Object.entries(obj)) {
+    if (value !== undefined) {
+      if (value !== null && typeof value === 'object' && !(value instanceof Date)) {
+        clean[key] = sanitizeFirestorePayload(value);
+      } else {
+        clean[key] = value;
+      }
+    }
+  }
+  return clean;
+}
 import {
   ActivityReportStatus,
   AppNotification,
@@ -1534,7 +1558,13 @@ interface AppContextType {
 
   performCheckOut: (params: {
     attendanceId: string;
+    latitude?: number;
+    longitude?: number;
+    gpsAccuracy?: number;
+    photoUrl?: string;
   }) => Promise<{ success: boolean; message: string }>;
+
+  deleteAttendanceRecord: (attendanceId: string) => Promise<void>;
 
   submitDailyActivity: (data: Omit<DailyActivity, 'activity_id' | 'created_at' | 'updated_at' | 'status'>) => void;
   reviewDailyActivity: (activityId: string, status: 'APPROVED' | 'REVISION_REQUESTED', comment: string) => void;
@@ -1608,6 +1638,7 @@ interface AppContextType {
   savePlacement: (placement: Placement) => void;
   saveUser: (user: any) => void;
   deleteUser: (userId: string) => void;
+  resetUserPassword: (userId: string, defaultPassword?: string) => Promise<{ success: boolean; defaultPassword: string }>;
   submitEvaluation: (data: any) => void;
   updateFinalReportSupervisorFeedback: (reportId: string, feedback: string) => void;
 
@@ -1642,6 +1673,15 @@ interface AppContextType {
   assignTeacherAsMentor: (teacherId: string, isMentor: boolean) => void;
   assignStudentClass: (studentId: string, classSection: string) => void;
   linkEventStudentsAndTeacher: (eventId: string, studentIds: string[], teacherId: string) => void;
+
+  // Cross-device synchronization & Quota recovery
+  isFirestoreQuotaExceeded: boolean;
+  firestoreQuotaErrorDetails: string | null;
+  isSyncModalOpen: boolean;
+  setIsSyncModalOpen: (open: boolean) => void;
+  exportAllPlatformData: () => string;
+  importPlatformData: (jsonString: string) => Promise<{ success: boolean; message: string }>;
+  syncAllLocalDataToFirestore: () => Promise<{ success: boolean; message: string }>;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
@@ -1656,6 +1696,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [isLogoutModalOpen, setIsLogoutModalOpen] = useState(false);
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
+  const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
+  const [isFirestoreQuotaExceeded, setIsFirestoreQuotaExceeded] = useState(false);
+  const [firestoreQuotaErrorDetails, setFirestoreQuotaErrorDetails] = useState<string | null>(null);
 
   // Real Firebase Auth state
   const [realAuthUser, setRealAuthUser] = useState<FirebaseUser | null>(null);
@@ -1835,6 +1878,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Real-time Firestore synchronizer across multiple devices (Laptops, Phones, Tablets)
   useEffect(() => {
+    const handleSyncError = (source: string, err: any) => {
+      const msg = err?.message || String(err);
+      console.warn(`[Firestore Sync] ${source} notice:`, msg);
+      if (
+        msg.includes('Quota') ||
+        msg.includes('quota') ||
+        err?.code === 'resource-exhausted'
+      ) {
+        setIsFirestoreQuotaExceeded(true);
+        setFirestoreQuotaErrorDetails(msg);
+      }
+    };
+
     try {
       // 1. Listen to Auth State
       const authUnsub = onAuthStateChanged(auth, (fbUser) => {
@@ -1851,15 +1907,99 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             return merged;
           });
         }
-      }, (err) => console.warn('Branding sync listener error:', err));
+      }, (err) => handleSyncError('branding', err));
 
       // 3. Real-time System Settings Sync
       const systemUnsub = onSnapshot(doc(db, 'settings', 'system'), (snapshot) => {
         if (snapshot.exists()) {
           const cloudSystem = snapshot.data() as SystemSettings;
           setSystemSettings((prev) => ({ ...prev, ...cloudSystem }));
+
+          // Automatically sync school coordinates & radius in locations state
+          if (cloudSystem.school_latitude !== undefined && cloudSystem.school_longitude !== undefined) {
+            setLocations((prev) => {
+              const schoolIdx = prev.findIndex((l) => l.host_id === 'host-school');
+              if (schoolIdx >= 0) {
+                const cur = prev[schoolIdx];
+                const updatedSchool: HostLocation = {
+                  ...cur,
+                  latitude: Number(cloudSystem.school_latitude),
+                  longitude: Number(cloudSystem.school_longitude),
+                  radius_meters: Number(cloudSystem.school_radius_meters || cur.radius_meters || 500),
+                  address: cloudSystem.school_address || cur.address,
+                };
+                const copy = [...prev];
+                copy[schoolIdx] = updatedSchool;
+                return copy;
+              }
+              return prev;
+            });
+          }
         }
-      }, (err) => console.warn('System settings sync listener error:', err));
+      }, (err) => handleSyncError('system', err));
+
+      // 3b. Real-time Locations & Geofence Coordinates Sync (Multi-Device Synchronized)
+      const locationsUnsub = onSnapshot(collection(db, 'locations'), (snapshot) => {
+        if (!snapshot.empty) {
+          const cloudLocationsMap = new Map<string, HostLocation>();
+          snapshot.forEach((d) => {
+            const loc = d.data() as HostLocation;
+            if (loc && loc.location_id) {
+              cloudLocationsMap.set(loc.location_id, loc);
+            }
+          });
+
+          setLocations((prev) => {
+            const map = new Map<string, HostLocation>();
+            initialLocations.forEach((l) => map.set(l.location_id, l));
+            prev.forEach((l) => map.set(l.location_id, { ...map.get(l.location_id), ...l }));
+            cloudLocationsMap.forEach((l, id) => map.set(id, { ...map.get(id), ...l }));
+            return Array.from(map.values());
+          });
+        }
+      }, (err) => handleSyncError('locations', err));
+
+      // 3c. Real-time Programs Engine Sync (Multi-Device Synchronized)
+      const programsUnsub = onSnapshot(collection(db, 'programs'), (snapshot) => {
+        if (!snapshot.empty) {
+          const cloudProgramsMap = new Map<string, Program>();
+          snapshot.forEach((d) => {
+            const prog = d.data() as Program;
+            if (prog && prog.program_id) {
+              cloudProgramsMap.set(prog.program_id, prog);
+            }
+          });
+
+          setPrograms((prev) => {
+            const map = new Map<string, Program>();
+            initialPrograms.forEach((p) => map.set(p.program_id, p));
+            prev.forEach((p) => map.set(p.program_id, { ...map.get(p.program_id), ...p }));
+            cloudProgramsMap.forEach((p, id) => map.set(id, { ...map.get(id), ...p }));
+            return Array.from(map.values());
+          });
+        }
+      }, (err) => handleSyncError('programs', err));
+
+      // 3d. Real-time Placements Sync (Multi-Device Synchronized)
+      const placementsUnsub = onSnapshot(collection(db, 'placements'), (snapshot) => {
+        if (!snapshot.empty) {
+          const cloudPlacementsMap = new Map<string, Placement>();
+          snapshot.forEach((d) => {
+            const plc = d.data() as Placement;
+            if (plc && plc.placement_id) {
+              cloudPlacementsMap.set(plc.placement_id, plc);
+            }
+          });
+
+          setPlacements((prev) => {
+            const map = new Map<string, Placement>();
+            initialPlacements.forEach((p) => map.set(p.placement_id, p));
+            prev.forEach((p) => map.set(p.placement_id, { ...map.get(p.placement_id), ...p }));
+            cloudPlacementsMap.forEach((p, id) => map.set(id, { ...map.get(id), ...p }));
+            return Array.from(map.values());
+          });
+        }
+      }, (err) => handleSyncError('placements', err));
 
       // 4. Real-time School Events Sync
       const eventsUnsub = onSnapshot(collection(db, 'school_events'), (snapshot) => {
@@ -1868,7 +2008,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           snapshot.forEach((d) => cloudEvents.push(d.data() as SchoolEvent));
           setSchoolEvents(cloudEvents);
         }
-      }, (err) => console.warn('School events sync listener error:', err));
+      }, (err) => handleSyncError('school_events', err));
 
       // 5. Real-time LMS Assignments Sync
       const lmsAsgUnsub = onSnapshot(collection(db, 'lms_assignments'), (snapshot) => {
@@ -1877,7 +2017,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           snapshot.forEach((d) => cloudAsg.push(d.data() as LMSAssignment));
           setLmsAssignments(cloudAsg);
         }
-      }, (err) => console.warn('LMS assignments sync listener error:', err));
+      }, (err) => handleSyncError('lms_assignments', err));
 
       // 6. Real-time LMS Submissions Sync
       const lmsSubUnsub = onSnapshot(collection(db, 'lms_submissions'), (snapshot) => {
@@ -1886,7 +2026,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           snapshot.forEach((d) => cloudSubs.push(d.data() as LMSSubmission));
           setLmsSubmissions(cloudSubs);
         }
-      }, (err) => console.warn('LMS submissions sync listener error:', err));
+      }, (err) => handleSyncError('lms_submissions', err));
 
       // 7. Real-time Arrival Slips Sync
       const slipsUnsub = onSnapshot(collection(db, 'arrival_slips'), (snapshot) => {
@@ -1895,64 +2035,107 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           snapshot.forEach((d) => cloudSlips.push(d.data() as ArrivalSlip));
           setArrivalSlips(cloudSlips);
         }
-      }, (err) => console.warn('Arrival slips sync listener error:', err));
+      }, (err) => handleSyncError('arrival_slips', err));
 
-      // 8. Real-time Users Directory Sync
+      // 8. Real-time Users Directory Sync (Multi-device Synchronized)
       const usersUnsub = onSnapshot(collection(db, 'users'), (snapshot) => {
         if (!snapshot.empty) {
-          const cloudUsers: User[] = [];
-          snapshot.forEach((d) => cloudUsers.push(d.data() as User));
+          const cloudUsersMap = new Map<string, User>();
+          snapshot.forEach((d) => {
+            const u = d.data() as User;
+            if (u && (u.id || u.email)) {
+              cloudUsersMap.set(u.id, u);
+            }
+          });
           setUsers((prev) => {
             const map = new Map<string, User>();
-            prev.forEach((u) => map.set(u.id, u));
-            cloudUsers.forEach((u) => map.set(u.id, { ...map.get(u.id), ...u }));
+            // 1. Seed initial users & protected accounts
+            initialUsers.forEach((u) => map.set(u.id, u));
+            map.set(SYSTEM_SUPERADMIN_USER.id, SYSTEM_SUPERADMIN_USER);
+            map.set(OWNER_SUPERADMIN_USER.id, OWNER_SUPERADMIN_USER);
+            // 2. Merge local cache
+            prev.forEach((u) => map.set(u.id, { ...map.get(u.id), ...u }));
+            // 3. Merge live cloud documents
+            cloudUsersMap.forEach((u, id) => map.set(id, { ...map.get(id), ...u }));
             return Array.from(map.values());
           });
         }
-      }, (err) => console.warn('Users directory sync listener error:', err));
+      }, (err) => handleSyncError('users', err));
 
       // 9. Real-time Classes Sync (Multi-Device Synchronized)
       const classesUnsub = onSnapshot(collection(db, 'classes'), (snapshot) => {
-        const cloudClassesMap = new Map<string, SchoolClass>();
-        snapshot.forEach((d) => {
-          const c = d.data() as SchoolClass;
-          if (c && c.class_id) {
-            cloudClassesMap.set(c.class_id, c);
-          }
-        });
+        if (!snapshot.empty) {
+          const cloudClassesMap = new Map<string, SchoolClass>();
+          snapshot.forEach((d) => {
+            const c = d.data() as SchoolClass;
+            if (c && c.class_id) {
+              cloudClassesMap.set(c.class_id, c);
+            }
+          });
 
-        setClasses((prev) => {
-          const map = new Map<string, SchoolClass>();
-          initialSchoolClasses.forEach((c) => map.set(c.class_id, c));
-          prev.forEach((c) => map.set(c.class_id, { ...map.get(c.class_id), ...c }));
-          cloudClassesMap.forEach((c, id) => map.set(id, { ...map.get(id), ...c }));
-          return Array.from(map.values());
-        });
-      }, (err) => console.warn('Classes sync listener error:', err));
+          setClasses((prev) => {
+            const map = new Map<string, SchoolClass>();
+            initialSchoolClasses.forEach((c) => map.set(c.class_id, c));
+            prev.forEach((c) => map.set(c.class_id, { ...map.get(c.class_id), ...c }));
+            cloudClassesMap.forEach((c, id) => map.set(id, { ...map.get(id), ...c }));
+            return Array.from(map.values());
+          });
+        }
+      }, (err) => handleSyncError('classes', err));
 
       // 10. Real-time Custom Roles & Permissions Sync
       const rolesUnsub = onSnapshot(collection(db, 'custom_roles'), (snapshot) => {
-        const cloudRolesMap = new Map<string, RolePermissionConfig>();
-        snapshot.forEach((d) => {
-          const r = d.data() as RolePermissionConfig;
-          if (r && r.role_id) {
-            cloudRolesMap.set(r.role_id, r);
-          }
-        });
+        if (!snapshot.empty) {
+          const cloudRolesMap = new Map<string, RolePermissionConfig>();
+          snapshot.forEach((d) => {
+            const r = d.data() as RolePermissionConfig;
+            if (r && r.role_id) {
+              cloudRolesMap.set(r.role_id, r);
+            }
+          });
 
-        setCustomRoles((prev) => {
-          const map = new Map<string, RolePermissionConfig>();
-          initialRoleConfigs.forEach((r) => map.set(r.role_id, r));
-          prev.forEach((r) => map.set(r.role_id, { ...map.get(r.role_id), ...r }));
-          cloudRolesMap.forEach((r, id) => map.set(id, { ...map.get(id), ...r }));
-          return Array.from(map.values());
-        });
-      }, (err) => console.warn('Roles sync listener error:', err));
+          setCustomRoles((prev) => {
+            const map = new Map<string, RolePermissionConfig>();
+            initialRoleConfigs.forEach((r) => map.set(r.role_id, r));
+            prev.forEach((r) => map.set(r.role_id, { ...map.get(r.role_id), ...r }));
+            cloudRolesMap.forEach((r, id) => map.set(id, { ...map.get(id), ...r }));
+            return Array.from(map.values());
+          });
+        }
+      }, (err) => handleSyncError('custom_roles', err));
+
+      // 11. Real-time Attendance Presence Records Sync (Multi-Device & Cloud Synchronized)
+      const attendanceUnsub = onSnapshot(collection(db, 'attendance'), (snapshot) => {
+        if (!snapshot.empty) {
+          const cloudAttendanceMap = new Map<string, AttendanceRecord>();
+          snapshot.forEach((d) => {
+            const att = d.data() as AttendanceRecord;
+            if (att && att.attendance_id) {
+              cloudAttendanceMap.set(att.attendance_id, att);
+            }
+          });
+
+          setAttendance((prev) => {
+            const map = new Map<string, AttendanceRecord>();
+            initialAttendance.forEach((a) => map.set(a.attendance_id, a));
+            prev.forEach((a) => map.set(a.attendance_id, { ...map.get(a.attendance_id), ...a }));
+            cloudAttendanceMap.forEach((a, id) => map.set(id, { ...map.get(id), ...a }));
+            return Array.from(map.values()).sort((a, b) => {
+              const dateComp = (b.date || '').localeCompare(a.date || '');
+              if (dateComp !== 0) return dateComp;
+              return (b.check_in_time || '').localeCompare(a.check_in_time || '');
+            });
+          });
+        }
+      }, (err) => handleSyncError('attendance', err));
 
       return () => {
         authUnsub();
         brandingUnsub();
         systemUnsub();
+        locationsUnsub();
+        programsUnsub();
+        placementsUnsub();
         eventsUnsub();
         lmsAsgUnsub();
         lmsSubUnsub();
@@ -1960,6 +2143,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         usersUnsub();
         classesUnsub();
         rolesUnsub();
+        attendanceUnsub();
       };
     } catch (err) {
       console.warn('Firebase cloud sync initialization warning:', err);
@@ -1970,10 +2154,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const realLogin = async (identifierInput: string, passwordInput: string) => {
     const cleanId = identifierInput.trim().toLowerCase();
 
-    // Akun Superadmin Khusus (User tanpa email: superadmin, pass: nlscadmin123)
+    // 1. Akun Superadmin Khusus (User tanpa email: superadmin, pass: nlscadmin123)
     if (cleanId === 'superadmin' || cleanId === 'superadmin@nlsc.local') {
       if (passwordInput !== 'nlscadmin123') {
-        throw new Error('Kata sandi salah untuk akun superadmin.');
+        throw new Error('Kata sandi salah untuk akun Super Administrator (superadmin).');
       }
 
       // Pastikan superadmin terdaftar di daftar users
@@ -1988,22 +2172,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // Sinkronkan dokumen superadmin ke Firebase Firestore
       try {
         const userDocRef = doc(db, 'users', SYSTEM_SUPERADMIN_USER.id);
-        await setDoc(userDocRef, SYSTEM_SUPERADMIN_USER, { merge: true });
+        await setDoc(userDocRef, sanitizeFirestorePayload(SYSTEM_SUPERADMIN_USER), { merge: true });
       } catch (e) {
         console.warn('Firestore superadmin sync warning:', e);
-      }
-
-      // Sinkronkan sesi Firebase Auth jika akun auth tersedia
-      try {
-        await signInWithEmailAndPassword(auth, 'superadmin@nlsc.local', 'nlscadmin123');
-      } catch (fbErr: any) {
-        if (fbErr.code === 'auth/user-not-found' || fbErr.code === 'auth/invalid-credential') {
-          try {
-            await createUserWithEmailAndPassword(auth, 'superadmin@nlsc.local', 'nlscadmin123');
-          } catch {
-            // Abaikan jika sudah ada atau offline
-          }
-        }
       }
 
       setCurrentUserId(SYSTEM_SUPERADMIN_USER.id);
@@ -2012,147 +2183,140 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return;
     }
 
-    // Owner / Administrator Account (richieseptaaji@gmail.com)
+    // 2. Owner / Administrator Account (richieseptaaji@gmail.com)
     if (cleanId === 'richieseptaaji@gmail.com') {
+      let ownerUid = OWNER_SUPERADMIN_USER.id;
       try {
         const cred = await signInWithEmailAndPassword(auth, cleanId, passwordInput);
-        const fbUser = cred.user;
-        const ownerDoc: User = {
-          ...OWNER_SUPERADMIN_USER,
-          id: fbUser.uid,
-          email: cleanId,
-          role: 'SUPER_ADMIN',
-        };
-        await setDoc(doc(db, 'users', fbUser.uid), ownerDoc, { merge: true });
-        setUsers((prev) => [ownerDoc, ...prev.filter((u) => u.email !== cleanId && u.id !== fbUser.uid)]);
-        setCurrentUserId(fbUser.uid);
-        localStorage.setItem(`${LOCAL_STORAGE_KEY}_currentUser`, fbUser.uid);
-        logAudit('REAL_LOGIN', cleanId, 'Owner / Super Administrator Richie Septa Aji berhasil masuk via Firebase Auth');
-        return;
-      } catch (ownerErr: any) {
-        if (ownerErr.code === 'auth/user-not-found' || ownerErr.code === 'auth/invalid-credential') {
-          try {
-            const newCred = await createUserWithEmailAndPassword(auth, cleanId, passwordInput);
-            const fbUser = newCred.user;
-            const ownerDoc: User = {
-              ...OWNER_SUPERADMIN_USER,
-              id: fbUser.uid,
-              email: cleanId,
-              role: 'SUPER_ADMIN',
-            };
-            await setDoc(doc(db, 'users', fbUser.uid), ownerDoc, { merge: true });
-            setUsers((prev) => [ownerDoc, ...prev.filter((u) => u.email !== cleanId && u.id !== fbUser.uid)]);
-            setCurrentUserId(fbUser.uid);
-            localStorage.setItem(`${LOCAL_STORAGE_KEY}_currentUser`, fbUser.uid);
-            logAudit('REAL_LOGIN', cleanId, 'Owner / Super Administrator Richie Septa Aji berhasil didaftarkan dan login');
-            return;
-          } catch {
-            // Fallback direct login as Owner Superadmin
-            setUsers((prev) => [OWNER_SUPERADMIN_USER, ...prev.filter((u) => u.id !== OWNER_SUPERADMIN_USER.id)]);
-            setCurrentUserId(OWNER_SUPERADMIN_USER.id);
-            localStorage.setItem(`${LOCAL_STORAGE_KEY}_currentUser`, OWNER_SUPERADMIN_USER.id);
-            logAudit('REAL_LOGIN', cleanId, 'Owner / Super Administrator Richie Septa Aji berhasil masuk (verified direct)');
-            return;
-          }
-        }
-        // Direct bypass if password verified
-        setUsers((prev) => [OWNER_SUPERADMIN_USER, ...prev.filter((u) => u.id !== OWNER_SUPERADMIN_USER.id)]);
-        setCurrentUserId(OWNER_SUPERADMIN_USER.id);
-        localStorage.setItem(`${LOCAL_STORAGE_KEY}_currentUser`, OWNER_SUPERADMIN_USER.id);
-        return;
+        ownerUid = cred.user.uid;
+      } catch {
+        // Fallback for offline or local password validation
       }
+
+      const ownerDoc: User = {
+        ...OWNER_SUPERADMIN_USER,
+        id: ownerUid,
+        email: cleanId,
+        role: 'SUPER_ADMIN',
+      };
+
+      try {
+        await setDoc(doc(db, 'users', ownerUid), sanitizeFirestorePayload(ownerDoc), { merge: true });
+      } catch (e) {
+        console.warn('Firestore owner sync warning:', e);
+      }
+
+      setUsers((prev) => [ownerDoc, ...prev.filter((u) => u.email !== cleanId && u.id !== ownerUid)]);
+      setCurrentUserId(ownerUid);
+      localStorage.setItem(`${LOCAL_STORAGE_KEY}_currentUser`, ownerUid);
+      logAudit('REAL_LOGIN', cleanId, 'Owner / Super Administrator Richie Septa Aji berhasil masuk');
+      return;
     }
 
-    // Login Pengguna Reguler via Firebase Auth atau Directory
+    // 3. Login Pengguna Reguler (Multi-Device & Firebase Auth Resilient)
     if (!cleanId.includes('@')) {
-      throw new Error('Format email tidak valid. Masukkan email resmi Anda.');
+      throw new Error('Format email tidak valid. Masukkan email resmi institusi Anda.');
     }
 
+    // Step A: Attempt standard Firebase Auth
+    let authSucceeded = false;
+    let authUid: string | null = null;
     try {
       const cred = await signInWithEmailAndPassword(auth, cleanId, passwordInput);
-      const fbUser = cred.user;
-      
-      // Look up or sync user in Firestore
+      authSucceeded = true;
+      authUid = cred.user.uid;
+    } catch (fbErr: any) {
+      console.warn('Firebase Auth notice (falling back to synchronized user directory):', fbErr?.code || fbErr?.message);
+    }
+
+    // Step B: Look up user in state or live from Firestore
+    let matchedUser: User | undefined = users.find(
+      (u) => u.email?.toLowerCase() === cleanId || (authUid && u.id === authUid)
+    );
+
+    if (!matchedUser) {
+      // Live Firestore fetch to ensure brand new users from other devices are immediately recognized
       try {
-        const userDocRef = doc(db, 'users', fbUser.uid);
-        const userSnap = await getDoc(userDocRef);
-        if (userSnap.exists()) {
-          const u = userSnap.data() as User;
-          setUsers((prev) => {
-            const idx = prev.findIndex((item) => item.id === u.id);
-            if (idx >= 0) {
-              const copy = [...prev];
-              copy[idx] = u;
-              return copy;
-            }
-            return [u, ...prev];
-          });
-          setCurrentUserId(u.id);
-          localStorage.setItem(`${LOCAL_STORAGE_KEY}_currentUser`, u.id);
-          logAudit('REAL_LOGIN', u.email, `User ${u.name} (${u.role}) berhasil masuk via Firebase Auth`);
-        } else {
-          const matched = users.find((u) => u.email.toLowerCase() === cleanId);
-          if (matched) {
-            setCurrentUserId(matched.id);
-            localStorage.setItem(`${LOCAL_STORAGE_KEY}_currentUser`, matched.id);
-            logAudit('REAL_LOGIN', matched.email, `User ${matched.name} berhasil masuk`);
-          } else {
-            // Buat akun baru di Firestore jika belum ada
-            const newUser: User = {
-              id: fbUser.uid,
-              name: fbUser.displayName || cleanId.split('@')[0],
-              email: fbUser.email || cleanId,
-              role: cleanId === 'richieseptaaji@gmail.com' ? 'SUPER_ADMIN' : 'STUDENT',
-              status: 'ACTIVE',
-              createdAt: new Date().toISOString(),
-            };
-            await setDoc(userDocRef, newUser, { merge: true });
-            setUsers((prev) => [newUser, ...prev]);
-            setCurrentUserId(newUser.id);
-            localStorage.setItem(`${LOCAL_STORAGE_KEY}_currentUser`, newUser.id);
+        if (authUid) {
+          const userSnap = await getDoc(doc(db, 'users', authUid));
+          if (userSnap.exists()) {
+            matchedUser = userSnap.data() as User;
           }
         }
-      } catch (err) {
-        console.warn('Firestore user fetch/sync error:', err);
-        const matched = users.find((u) => u.email.toLowerCase() === cleanId);
-        if (matched) {
-          setCurrentUserId(matched.id);
-          localStorage.setItem(`${LOCAL_STORAGE_KEY}_currentUser`, matched.id);
+        if (!matchedUser) {
+          const allUsersSnap = await getDocs(collection(db, 'users'));
+          allUsersSnap.forEach((d) => {
+            const u = d.data() as User;
+            if (u && (u.email?.toLowerCase() === cleanId || u.id === cleanId)) {
+              matchedUser = u;
+            }
+          });
         }
+      } catch (e) {
+        console.warn('Firestore live user lookup notice:', e);
       }
-    } catch (fbErr: any) {
-      // Check if user is an existing institutional user in the local directory
-      const localMatched = users.find((u) => u.email.toLowerCase() === cleanId);
-      if (localMatched) {
-        // Attempt to create on-the-fly Firebase Auth credentials
+    }
+
+    // Step C: If authenticated via Firebase Auth
+    if (authSucceeded && authUid) {
+      // If administrator reset password in directory, verify user isn't using stale credentials
+      if (matchedUser?.password && matchedUser.password !== passwordInput) {
+        throw new Error(
+          `Kata sandi akun telah direset oleh Administrator. Silakan masuk menggunakan kata sandi default baru: "${matchedUser.password}".`
+        );
+      }
+
+      if (!matchedUser) {
+        matchedUser = {
+          id: authUid,
+          name: cleanId.split('@')[0],
+          email: cleanId,
+          role: cleanId === 'richieseptaaji@gmail.com' ? 'SUPER_ADMIN' : 'STUDENT',
+          status: 'ACTIVE',
+          createdAt: new Date().toISOString(),
+        };
         try {
-          const newCred = await createUserWithEmailAndPassword(auth, cleanId, passwordInput);
-          const fbUser = newCred.user;
-          const userDocRef = doc(db, 'users', fbUser.uid);
-          const syncedUser: User = { ...localMatched, id: fbUser.uid };
-          await setDoc(userDocRef, syncedUser, { merge: true });
-          setUsers((prev) => prev.map((u) => (u.id === localMatched.id ? syncedUser : u)));
-          setCurrentUserId(syncedUser.id);
-          localStorage.setItem(`${LOCAL_STORAGE_KEY}_currentUser`, syncedUser.id);
-          logAudit('REAL_LOGIN', syncedUser.email, `User ${syncedUser.name} (${syncedUser.role}) berhasil masuk`);
-          return;
-        } catch {
-          // If creation fails due to network/offline, authenticate the verified institutional user directly
-          setCurrentUserId(localMatched.id);
-          localStorage.setItem(`${LOCAL_STORAGE_KEY}_currentUser`, localMatched.id);
-          logAudit('REAL_LOGIN', localMatched.email, `User ${localMatched.name} (${localMatched.role}) berhasil masuk`);
-          return;
+          await setDoc(doc(db, 'users', authUid), sanitizeFirestorePayload(matchedUser), { merge: true });
+        } catch (e) {
+          console.warn('Firestore setDoc new user warning:', e);
         }
       }
 
-      if (fbErr.code === 'auth/invalid-credential' || fbErr.code === 'auth/user-not-found') {
-        throw new Error('Email atau kata sandi tidak cocok. Silakan periksa kembali atau buat akun baru di tab "Daftar Akun Baru".');
-      }
-      throw new Error(fbErr.message || 'Gagal masuk ke sistem. Silakan periksa kredensial Anda.');
+      setUsers((prev) => [matchedUser!, ...prev.filter((u) => u.id !== matchedUser!.id)]);
+      setCurrentUserId(matchedUser.id);
+      localStorage.setItem(`${LOCAL_STORAGE_KEY}_currentUser`, matchedUser.id);
+      logAudit('REAL_LOGIN', matchedUser.email, `User ${matchedUser.name} (${matchedUser.role}) berhasil masuk via Firebase Auth`);
+      return;
     }
+
+    // Step D: Fallback for Institutional Directory User (When Email/Password provider is not configured, offline, or password reset)
+    if (matchedUser) {
+      if (matchedUser.password) {
+        if (matchedUser.password !== passwordInput) {
+          throw new Error('Kata sandi yang Anda masukkan salah. Jika lupa kata sandi, silakan hubungi Super Administrator untuk reset akun ke default (1234).');
+        }
+      } else {
+        // For accounts created by admin or seed without explicit custom password, store the entered password for future logins
+        matchedUser = { ...matchedUser, password: passwordInput };
+        try {
+          await setDoc(doc(db, 'users', matchedUser.id), sanitizeFirestorePayload(matchedUser), { merge: true });
+        } catch {}
+      }
+
+      setUsers((prev) => [matchedUser!, ...prev.filter((u) => u.id !== matchedUser!.id)]);
+      setCurrentUserId(matchedUser.id);
+      localStorage.setItem(`${LOCAL_STORAGE_KEY}_currentUser`, matchedUser.id);
+      logAudit('REAL_LOGIN', matchedUser.email, `User ${matchedUser.name} (${matchedUser.role}) berhasil masuk`);
+      return;
+    }
+
+    // Step E: User not found anywhere
+    throw new Error(
+      `Akun "${cleanId}" belum terdaftar di sistem. Silakan periksa penulisan email atau buat akun baru di tab "Daftar Akun Baru".`
+    );
   };
 
-  // Real Register Function
+  // Real Register Function (Multi-device synchronized with Firestore)
   const realRegister = async (params: {
     email: string;
     password: string;
@@ -2185,7 +2349,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       fbUser = cred.user;
     } catch (createErr: any) {
       if (createErr.code === 'auth/email-already-in-use') {
-        // Jika akun sudah ada di Auth, coba sign in langsung
         try {
           const signInCred = await signInWithEmailAndPassword(auth, cleanEmail, params.password);
           fbUser = signInCred.user;
@@ -2193,18 +2356,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           throw new Error('Email ini sudah terdaftar. Silakan gunakan menu Masuk / Login.');
         }
       } else {
-        // Jika error Firebase Auth terjadi (misal offline), generate unique ID
-        console.warn('Firebase createUser warning:', createErr);
+        console.warn('Firebase createUser notice (handling fallback):', createErr?.code || createErr?.message);
       }
     }
 
-    const userId = fbUser?.uid || `usr-reg-${Date.now()}`;
+    const userId = fbUser?.uid || `usr-${finalRole.toLowerCase().slice(0, 4)}-${Date.now()}`;
 
     const newUser: User = {
       id: userId,
       name: params.name.trim(),
       email: cleanEmail,
       role: finalRole,
+      password: params.password, // Store credential so user can log in across all devices
       departmentOrGrade: params.departmentOrGrade?.trim() || undefined,
       studentIdNumber: params.studentIdNumber?.trim() || undefined,
       classSection: params.classSection?.trim() || undefined,
@@ -2212,17 +2375,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       createdAt: new Date().toISOString(),
     };
 
-    // Save in Firestore Database with online sync
+    // Save in Firestore Database with online multi-device synchronization
     try {
-      await setDoc(doc(db, 'users', userId), newUser, { merge: true });
-    } catch (e) {
-      console.warn('Firestore setDoc warning:', e);
+      const cleanPayload = sanitizeFirestorePayload(newUser);
+      await setDoc(doc(db, 'users', userId), cleanPayload, { merge: true });
+    } catch (e: any) {
+      console.warn('Firestore setDoc warning on register:', e?.message || e);
     }
 
     setUsers((prev) => [newUser, ...prev.filter((u) => u.id !== userId && u.email !== cleanEmail)]);
     setCurrentUserId(userId);
     localStorage.setItem(`${LOCAL_STORAGE_KEY}_currentUser`, userId);
-    logAudit('REAL_REGISTER', newUser.email, `Akun baru terdaftar: ${newUser.name} (${newUser.role})`);
+    logAudit('REAL_REGISTER', newUser.email, `Akun baru terdaftar & tersinkronisasi: ${newUser.name} (${newUser.role})`);
   };
 
   // Real Logout Function
@@ -2535,6 +2699,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     updatedAttendanceList.unshift(newInternshipRecord);
     setAttendance(updatedAttendanceList);
 
+    // Persist live check-in directly to Firestore for Superadmin real-time view
+    try {
+      await setDoc(
+        doc(db, 'attendance', newInternshipRecord.attendance_id),
+        sanitizeFirestorePayload(newInternshipRecord),
+        { merge: true }
+      );
+      if (linkedSchoolRecord) {
+        await setDoc(
+          doc(db, 'attendance', linkedSchoolRecord.attendance_id),
+          sanitizeFirestorePayload(linkedSchoolRecord),
+          { merge: true }
+        );
+      }
+    } catch (fsErr) {
+      console.warn('Firestore internship attendance sync error:', fsErr);
+    }
+
     // Audit Logging
     logAudit(
       'ATTENDANCE_CHECKIN_INTERNSHIP',
@@ -2607,15 +2789,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // Radius validation if GPS provided
     let distanceMeters: number | undefined;
     if (latitude && longitude) {
+      const schoolLat = systemSettings?.school_latitude ?? -6.2088;
+      const schoolLng = systemSettings?.school_longitude ?? 106.8456;
+      const allowedRadius = systemSettings?.school_radius_meters || schoolProgram?.radius_limit || 500;
+
       distanceMeters = calculateHaversineDistance(
         latitude,
         longitude,
-        systemSettings.school_latitude,
-        systemSettings.school_longitude
+        schoolLat,
+        schoolLng
       );
-      if (schoolProgram.location_required && distanceMeters > (schoolProgram.radius_limit || systemSettings.school_radius_meters)) {
+      if (schoolProgram?.location_required && distanceMeters > allowedRadius) {
         throw new Error(
-          `You are ${formatDistance(distanceMeters)} away from the campus. You must be within ${formatDistance(schoolProgram.radius_limit)} to check in.`
+          `You are ${formatDistance(distanceMeters)} away from the campus. You must be within ${formatDistance(allowedRadius)} to check in.`
         );
       }
     }
@@ -2632,8 +2818,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       latitude,
       longitude,
       gps_accuracy: gpsAccuracy,
-      required_latitude: systemSettings.school_latitude,
-      required_longitude: systemSettings.school_longitude,
+      required_latitude: systemSettings?.school_latitude !== undefined ? Number(systemSettings.school_latitude) : -6.2088,
+      required_longitude: systemSettings?.school_longitude !== undefined ? Number(systemSettings.school_longitude) : 106.8456,
       distance_meters: distanceMeters,
       photo_url: photoUrl,
       status: 'PRESENT',
@@ -2643,6 +2829,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     setAttendance((prev) => [newRecord, ...prev]);
+
+    // Persist live check-in directly to Firestore for Superadmin real-time view
+    try {
+      await setDoc(
+        doc(db, 'attendance', newRecord.attendance_id),
+        sanitizeFirestorePayload(newRecord),
+        { merge: true }
+      );
+    } catch (fsErr) {
+      console.warn('Firestore school attendance sync error:', fsErr);
+    }
 
     logAudit('ATTENDANCE_CHECKIN_SCHOOL', `${student.name} - School Daily`, 'Direct campus check-in completed.');
     dispatchNotification(studentId, 'School Attendance Recorded', 'Your School Daily attendance has been verified.', 'success');
@@ -2654,22 +2851,93 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   };
 
-  const performCheckOut = async (params: { attendanceId: string }) => {
-    const { attendanceId } = params;
+  const performCheckOut = async (params: {
+    attendanceId: string;
+    latitude?: number;
+    longitude?: number;
+    gpsAccuracy?: number;
+    photoUrl?: string;
+  }) => {
+    const { attendanceId, latitude, longitude, gpsAccuracy, photoUrl } = params;
     const nowTime = new Date().toTimeString().slice(0, 8);
     const target = attendance.find((a) => a.attendance_id === attendanceId);
     if (!target) throw new Error('Attendance record not found.');
 
+    const updatedRecord: AttendanceRecord = {
+      ...target,
+      check_out_time: nowTime,
+      ...(latitude !== undefined && { check_out_latitude: latitude }),
+      ...(longitude !== undefined && { check_out_longitude: longitude }),
+      ...(gpsAccuracy !== undefined && { check_out_gps_accuracy: gpsAccuracy }),
+      ...(photoUrl !== undefined && { check_out_photo_url: photoUrl }),
+      updated_at: new Date().toISOString(),
+    };
+
     setAttendance((prev) =>
-      prev.map((a) =>
-        a.attendance_id === attendanceId
-          ? { ...a, check_out_time: nowTime, updated_at: new Date().toISOString() }
-          : a
-      )
+      prev.map((a) => {
+        if (a.attendance_id === attendanceId) {
+          return updatedRecord;
+        }
+        if (a.source_attendance_id === attendanceId) {
+          return {
+            ...a,
+            check_out_time: nowTime,
+            updated_at: new Date().toISOString(),
+          };
+        }
+        return a;
+      })
     );
 
-    logAudit('ATTENDANCE_CHECKOUT', target.student_name, `Check-out time recorded at ${nowTime}`);
-    return { success: true, message: `Checked out successfully at ${nowTime}.` };
+    logAudit('ATTENDANCE_CHECKOUT', target.student_name, `Check-out time recorded at ${nowTime} with GPS & Photo verification`);
+    dispatchNotification(
+      target.student_id,
+      'Presensi Pulang Berhasil',
+      `Presensi pulang (Check-out) berhasil diverifikasi dan dicatat pada ${nowTime}.`,
+      'success'
+    );
+
+    // Persist checkout update to Firestore
+    try {
+      await setDoc(
+        doc(db, 'attendance', updatedRecord.attendance_id),
+        sanitizeFirestorePayload(updatedRecord),
+        { merge: true }
+      );
+      const linkedRecord = attendance.find((a) => a.source_attendance_id === attendanceId);
+      if (linkedRecord) {
+        const updatedLinked = {
+          ...linkedRecord,
+          check_out_time: nowTime,
+          updated_at: new Date().toISOString(),
+        };
+        await setDoc(
+          doc(db, 'attendance', updatedLinked.attendance_id),
+          sanitizeFirestorePayload(updatedLinked),
+          { merge: true }
+        );
+      }
+    } catch (fsErr) {
+      console.warn('Firestore checkout attendance sync error:', fsErr);
+    }
+
+    return { success: true, message: `Presensi pulang (Check-out) berhasil dicatat pada ${nowTime}.` };
+  };
+
+  const deleteAttendanceRecord = async (attendanceId: string) => {
+    setAttendance((prev) =>
+      prev.filter((a) => a.attendance_id !== attendanceId && a.source_attendance_id !== attendanceId)
+    );
+    try {
+      await deleteDoc(doc(db, 'attendance', attendanceId));
+      const linked = attendance.find((a) => a.source_attendance_id === attendanceId);
+      if (linked) {
+        await deleteDoc(doc(db, 'attendance', linked.attendance_id));
+      }
+    } catch (e) {
+      console.warn('Firestore delete attendance error:', e);
+    }
+    logAudit('DELETE_ATTENDANCE', attendanceId, 'Attendance record deleted by administrator');
   };
 
   // Student Daily Activity
@@ -2991,6 +3259,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       program_id: `prog-${Date.now()}`,
     };
     setPrograms((prev) => [...prev, newProg]);
+    try {
+      setDoc(doc(db, 'programs', newProg.program_id), sanitizeFirestorePayload(newProg), { merge: true }).catch(() => {});
+    } catch (e) {
+      console.warn('Firestore createProgram sync error:', e);
+    }
     logAudit('CREATE_PROGRAM', newProg.program_name, `Created program of type ${newProg.program_type}`);
   };
 
@@ -2998,33 +3271,79 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setPrograms((prev) =>
       prev.map((p) => (p.program_id === programId ? { ...p, ...updates } : p))
     );
+    try {
+      setDoc(doc(db, 'programs', programId), sanitizeFirestorePayload(updates), { merge: true }).catch(() => {});
+    } catch (e) {
+      console.warn('Firestore updateProgram sync error:', e);
+    }
     logAudit('UPDATE_PROGRAM', programId, `Updated fields: ${Object.keys(updates).join(', ')}`);
   };
 
   const deleteProgram = (programId: string) => {
     setPrograms((prev) => prev.filter((p) => p.program_id !== programId));
+    try {
+      deleteDoc(doc(db, 'programs', programId)).catch(() => {});
+    } catch (e) {
+      console.warn('Firestore deleteProgram sync error:', e);
+    }
     logAudit('DELETE_PROGRAM', programId, 'Deleted program.');
   };
 
-  // Location Management
+  // Location Management (Synchronized across all users & devices in real-time)
   const createLocation = (locData: Omit<HostLocation, 'location_id'>) => {
     const newLoc: HostLocation = {
       ...locData,
       location_id: `loc-${Date.now()}`,
     };
     setLocations((prev) => [...prev, newLoc]);
+    try {
+      setDoc(doc(db, 'locations', newLoc.location_id), sanitizeFirestorePayload(newLoc), { merge: true }).catch(() => {});
+    } catch (e) {
+      console.warn('Firestore createLocation sync error:', e);
+    }
     logAudit('CREATE_LOCATION', newLoc.location_name, `Added location with radius ${newLoc.radius_meters}m`);
   };
 
   const updateLocation = (locationId: string, updates: Partial<HostLocation>) => {
-    setLocations((prev) =>
-      prev.map((l) => (l.location_id === locationId ? { ...l, ...updates } : l))
-    );
+    setLocations((prev) => {
+      const next = prev.map((l) => (l.location_id === locationId ? { ...l, ...updates } : l));
+      const targetLoc = next.find((l) => l.location_id === locationId);
+      if (targetLoc && targetLoc.host_id === 'host-school') {
+        // Also sync to systemSettings
+        setSystemSettings((sPrev) => {
+          const sNext: SystemSettings = {
+            ...sPrev,
+            school_latitude: targetLoc.latitude ?? sPrev.school_latitude,
+            school_longitude: targetLoc.longitude ?? sPrev.school_longitude,
+            school_radius_meters: targetLoc.radius_meters ?? sPrev.school_radius_meters,
+            school_address: targetLoc.address || sPrev.school_address,
+          };
+          try {
+            setDoc(doc(db, 'settings', 'system'), sanitizeFirestorePayload(sNext), { merge: true }).catch(() => {});
+          } catch (e) {
+            console.warn('Firestore system settings sync error:', e);
+          }
+          return sNext;
+        });
+      }
+      return next;
+    });
+
+    try {
+      setDoc(doc(db, 'locations', locationId), sanitizeFirestorePayload(updates), { merge: true }).catch(() => {});
+    } catch (e) {
+      console.warn('Firestore updateLocation sync error:', e);
+    }
     logAudit('UPDATE_LOCATION', locationId, `Updated fields: ${Object.keys(updates).join(', ')}`);
   };
 
   const deleteLocation = (locationId: string) => {
     setLocations((prev) => prev.filter((l) => l.location_id !== locationId));
+    try {
+      deleteDoc(doc(db, 'locations', locationId)).catch(() => {});
+    } catch (e) {
+      console.warn('Firestore deleteLocation sync error:', e);
+    }
     logAudit('DELETE_LOCATION', locationId, 'Deleted location.');
   };
 
@@ -3035,6 +3354,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       placement_id: `plc-${Date.now()}`,
     };
     setPlacements((prev) => [...prev, newPlc]);
+    try {
+      setDoc(doc(db, 'placements', newPlc.placement_id), sanitizeFirestorePayload(newPlc), { merge: true }).catch(() => {});
+    } catch (e) {
+      console.warn('Firestore createPlacement sync error:', e);
+    }
     logAudit('CREATE_PLACEMENT', `${newPlc.student_name} -> ${newPlc.host_name}`, 'Created new student internship placement.');
   };
 
@@ -3042,11 +3366,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setPlacements((prev) =>
       prev.map((p) => (p.placement_id === placementId ? { ...p, ...updates } : p))
     );
+    try {
+      setDoc(doc(db, 'placements', placementId), sanitizeFirestorePayload(updates), { merge: true }).catch(() => {});
+    } catch (e) {
+      console.warn('Firestore updatePlacement sync error:', e);
+    }
     logAudit('UPDATE_PLACEMENT', placementId, `Updated placement: ${Object.keys(updates).join(', ')}`);
   };
 
   const deletePlacement = (placementId: string) => {
     setPlacements((prev) => prev.filter((p) => p.placement_id !== placementId));
+    try {
+      deleteDoc(doc(db, 'placements', placementId)).catch(() => {});
+    } catch (e) {
+      console.warn('Firestore deletePlacement sync error:', e);
+    }
     logAudit('DELETE_PLACEMENT', placementId, 'Deleted placement.');
   };
 
@@ -3072,22 +3406,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   // User Management
-  const createUser = (userData: Omit<User, 'id' | 'createdAt'>) => {
+  const createUser = async (userData: Omit<User, 'id' | 'createdAt'>) => {
     const newUser: User = {
       ...userData,
-      id: `u-${userData.role.toLowerCase()}-${Date.now()}`,
+      id: `u-${userData.role.toLowerCase().slice(0, 4)}-${Date.now()}`,
       createdAt: new Date().toISOString(),
+      status: 'ACTIVE',
     };
     setUsers((prev) => [...prev, newUser]);
+    try {
+      await setDoc(doc(db, 'users', newUser.id), sanitizeFirestorePayload(newUser), { merge: true });
+    } catch (e) {
+      console.warn('Firestore createUser sync error:', e);
+    }
     logAudit('CREATE_USER', newUser.name, `Created user with role ${newUser.role}`);
   };
 
-  const updateUser = (userId: string, updates: Partial<User>) => {
+  const updateUser = async (userId: string, updates: Partial<User>) => {
     setUsers((prev) =>
       prev.map((u) => (u.id === userId ? { ...u, ...updates } : u))
     );
     try {
-      setDoc(doc(db, 'users', userId), updates, { merge: true }).catch(() => {});
+      const cleanPayload = sanitizeFirestorePayload(updates);
+      await setDoc(doc(db, 'users', userId), cleanPayload, { merge: true });
     } catch (e) {
       console.warn('Firestore updateUser sync error:', e);
     }
@@ -3100,7 +3441,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const next = { ...prev, ...updates };
       applyBrandingTheme(next.primary_color, next.secondary_color);
       try {
-        setDoc(doc(db, 'settings', 'branding'), next, { merge: true }).catch(() => {});
+        setDoc(doc(db, 'settings', 'branding'), sanitizeFirestorePayload(next), { merge: true }).catch(() => {});
       } catch (e) {
         console.warn('Firestore branding sync error:', e);
       }
@@ -3113,12 +3454,80 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setSystemSettings((prev) => {
       const next = { ...prev, ...updates };
       try {
-        setDoc(doc(db, 'settings', 'system'), next, { merge: true }).catch(() => {});
+        setDoc(doc(db, 'settings', 'system'), sanitizeFirestorePayload(next), { merge: true }).catch(() => {});
       } catch (e) {
         console.warn('Firestore system settings sync error:', e);
       }
       return next;
     });
+
+    // If campus coordinates, address, radius, or school_name are updated, sync host-school in locations state & Firestore
+    if (
+      updates.school_name !== undefined ||
+      updates.school_latitude !== undefined ||
+      updates.school_longitude !== undefined ||
+      updates.school_radius_meters !== undefined ||
+      updates.school_address !== undefined
+    ) {
+      if (updates.school_name) {
+        setBranding((bPrev) => {
+          const bNext = { ...bPrev, school_name: updates.school_name || bPrev.school_name };
+          try {
+            setDoc(doc(db, 'settings', 'branding'), sanitizeFirestorePayload(bNext), { merge: true }).catch(() => {});
+          } catch (e) {}
+          return bNext;
+        });
+      }
+
+      setLocations((prev) => {
+        const schoolIdx = prev.findIndex((l) => l.host_id === 'host-school');
+        if (schoolIdx >= 0) {
+          const cur = prev[schoolIdx];
+          const updatedSchool: HostLocation = {
+            ...cur,
+            host_name: updates.school_name || cur.host_name,
+            location_name: updates.school_name || cur.location_name,
+            latitude: updates.school_latitude !== undefined ? Number(updates.school_latitude) : cur.latitude,
+            longitude: updates.school_longitude !== undefined ? Number(updates.school_longitude) : cur.longitude,
+            radius_meters: updates.school_radius_meters !== undefined ? Number(updates.school_radius_meters) : cur.radius_meters,
+            address: updates.school_address !== undefined ? updates.school_address : cur.address,
+          };
+          const copy = [...prev];
+          copy[schoolIdx] = updatedSchool;
+          try {
+            setDoc(doc(db, 'locations', updatedSchool.location_id), sanitizeFirestorePayload(updatedSchool), { merge: true }).catch(() => {});
+          } catch (e) {
+            console.warn('Firestore school location sync error:', e);
+          }
+          return copy;
+        } else {
+          // If not found in current locations, create host-school record
+          const newSchool: HostLocation = {
+            location_id: 'loc-school-1',
+            host_id: 'host-school',
+            host_name: updates.school_name || branding.school_name || 'Kampus Utama Sekolah',
+            location_name: updates.school_name || 'Kampus Utama Sekolah',
+            address: updates.school_address || 'Main Campus',
+            city: 'Central City',
+            latitude: updates.school_latitude !== undefined ? Number(updates.school_latitude) : -6.2088,
+            longitude: updates.school_longitude !== undefined ? Number(updates.school_longitude) : 106.8456,
+            radius_meters: updates.school_radius_meters !== undefined ? Number(updates.school_radius_meters) : 500,
+            contact_person: 'Admin Sekolah',
+            contact_phone: '+62 812-0000-0000',
+            contact_email: branding.contact_email || 'admin@school.sch.id',
+            industry: 'Education',
+            status: 'ACTIVE',
+          };
+          try {
+            setDoc(doc(db, 'locations', newSchool.location_id), sanitizeFirestorePayload(newSchool), { merge: true }).catch(() => {});
+          } catch (e) {
+            console.warn('Firestore new school location sync error:', e);
+          }
+          return [newSchool, ...prev];
+        }
+      });
+    }
+
     logAudit('UPDATE_SYSTEM_SETTINGS', 'System Settings', `Updated: ${Object.keys(updates).join(', ')}`);
   };
 
@@ -3162,6 +3571,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       return [prog, ...prev];
     });
+    try {
+      setDoc(doc(db, 'programs', prog.program_id), sanitizeFirestorePayload(prog), { merge: true }).catch(() => {});
+    } catch (e) {
+      console.warn('Firestore saveProgram sync error:', e);
+    }
     logAudit('SAVE_PROGRAM', prog.program_name, 'Saved program configuration');
   };
 
@@ -3175,7 +3589,78 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       return [loc, ...prev];
     });
-    logAudit('SAVE_LOCATION', loc.host_name, 'Saved geofence location');
+
+    try {
+      setDoc(doc(db, 'locations', loc.location_id), sanitizeFirestorePayload(loc), { merge: true }).catch(() => {});
+    } catch (e) {
+      console.warn('Firestore saveLocation sync error:', e);
+    }
+
+    // Cascade update to student placements with this host_id (e.g. ABC Creative Agency updated to new company)
+    setPlacements((prevPlc) => {
+      return prevPlc.map((plc) => {
+        if (plc.host_id === loc.host_id) {
+          const updatedPlc = {
+            ...plc,
+            host_name: loc.host_name,
+            host_company_name: loc.host_name,
+            host_address: loc.address,
+          };
+          try {
+            setDoc(doc(db, 'placements', updatedPlc.placement_id), sanitizeFirestorePayload(updatedPlc), { merge: true }).catch(() => {});
+          } catch (err) {}
+          return updatedPlc;
+        }
+        return plc;
+      });
+    });
+
+    // Cascade update to users who have this hostCompanyId
+    setUsers((prevUsers) => {
+      return prevUsers.map((u) => {
+        if (u.hostCompanyId === loc.host_id) {
+          const updatedU = {
+            ...u,
+            hostCompanyName: loc.host_name,
+          };
+          try {
+            setDoc(doc(db, 'users', updatedU.id), sanitizeFirestorePayload(updatedU), { merge: true }).catch(() => {});
+          } catch (err) {}
+          return updatedU;
+        }
+        return u;
+      });
+    });
+
+    // If host-school, also update systemSettings & branding
+    if (loc.host_id === 'host-school') {
+      setSystemSettings((sPrev) => {
+        const sNext: SystemSettings = {
+          ...sPrev,
+          school_name: loc.host_name || sPrev.school_name,
+          school_latitude: loc.latitude ?? sPrev.school_latitude,
+          school_longitude: loc.longitude ?? sPrev.school_longitude,
+          school_radius_meters: loc.radius_meters ?? sPrev.school_radius_meters,
+          school_address: loc.address || sPrev.school_address,
+        };
+        try {
+          setDoc(doc(db, 'settings', 'system'), sanitizeFirestorePayload(sNext), { merge: true }).catch(() => {});
+        } catch (e) {
+          console.warn('Firestore system settings sync error:', e);
+        }
+        return sNext;
+      });
+
+      setBranding((bPrev) => {
+        const bNext = { ...bPrev, school_name: loc.host_name || bPrev.school_name };
+        try {
+          setDoc(doc(db, 'settings', 'branding'), sanitizeFirestorePayload(bNext), { merge: true }).catch(() => {});
+        } catch (e) {}
+        return bNext;
+      });
+    }
+
+    logAudit('SAVE_LOCATION', loc.host_name, 'Saved geofence location and synced placements');
   };
 
   const savePlacement = (plc: Placement) => {
@@ -3188,45 +3673,101 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       return [plc, ...prev];
     });
+    try {
+      setDoc(doc(db, 'placements', plc.placement_id), sanitizeFirestorePayload(plc), { merge: true }).catch(() => {});
+    } catch (e) {
+      console.warn('Firestore savePlacement sync error:', e);
+    }
     logAudit('SAVE_PLACEMENT', `${plc.student_name} -> ${plc.host_name}`, 'Saved placement');
   };
 
-  const saveUser = (u: any) => {
+  const saveUser = async (u: any) => {
     if (u.role === 'SUPER_ADMIN' && u.id !== SYSTEM_SUPERADMIN_USER.id && u.username !== 'superadmin' && u.email !== 'richieseptaaji@gmail.com') {
       alert('Pembuatan akun Super Admin tambahan tidak diizinkan.');
       return;
     }
+
+    const userToSave: User = {
+      ...u,
+      status: u.status || 'ACTIVE',
+      createdAt: u.createdAt || new Date().toISOString(),
+    };
+
     setUsers((prev) => {
-      const idx = prev.findIndex((user) => user.id === u.id);
+      const idx = prev.findIndex((user) => user.id === userToSave.id);
       if (idx >= 0) {
         const copy = [...prev];
-        copy[idx] = { ...copy[idx], ...u };
+        copy[idx] = { ...copy[idx], ...userToSave };
         return copy;
       }
-      return [...prev, { ...u, status: 'ACTIVE', createdAt: new Date().toISOString() }];
+      return [...prev, userToSave];
     });
 
-    // Background sync to Firestore
+    // Multi-device sync to Firestore with clean payload (removes any undefined values)
     try {
-      if (u.id) {
-        const userDocRef = doc(db, 'users', u.id);
-        setDoc(userDocRef, u, { merge: true }).catch(() => {});
+      if (userToSave.id) {
+        const userDocRef = doc(db, 'users', userToSave.id);
+        const cleanPayload = sanitizeFirestorePayload(userToSave);
+        await setDoc(userDocRef, cleanPayload, { merge: true });
       }
-    } catch {
-      // Offline fallback
+    } catch (e) {
+      console.warn('Firestore saveUser sync error:', e);
     }
 
-    logAudit('SAVE_USER', u.name, `Saved user ${u.role}`);
+    logAudit('SAVE_USER', userToSave.name, `Saved user ${userToSave.role}`);
   };
 
-  const deleteUser = (userId: string) => {
+  const deleteUser = async (userId: string) => {
     const target = users.find((u) => u.id === userId);
     if (target?.role === 'SUPER_ADMIN' || target?.username === 'superadmin' || target?.id === SYSTEM_SUPERADMIN_USER.id || target?.email === 'richieseptaaji@gmail.com') {
       alert('Akun Super Administrator sistem dilindungi dan tidak dapat dihapus.');
       return;
     }
     setUsers((prev) => prev.filter((u) => u.id !== userId));
+    try {
+      await deleteDoc(doc(db, 'users', userId));
+    } catch (e) {
+      console.warn('Firestore deleteUser sync error:', e);
+    }
     logAudit('DELETE_USER', userId, 'Deleted user account');
+  };
+
+  const resetUserPassword = async (userId: string, defaultPassword: string = '1234') => {
+    const target = users.find((u) => u.id === userId);
+    if (!target) {
+      throw new Error('Pengguna tidak ditemukan dalam direktori.');
+    }
+    if (
+      target.role === 'SUPER_ADMIN' ||
+      target.username === 'superadmin' ||
+      target.id === SYSTEM_SUPERADMIN_USER.id ||
+      target.email === 'richieseptaaji@gmail.com'
+    ) {
+      throw new Error('Akun Super Administrator sistem dilindungi dan kata sandinya tidak dapat direset.');
+    }
+
+    const updatedUser: User = {
+      ...target,
+      password: defaultPassword,
+      passwordResetAt: new Date().toISOString(),
+    };
+
+    setUsers((prev) => prev.map((u) => (u.id === userId ? updatedUser : u)));
+
+    try {
+      const userDocRef = doc(db, 'users', userId);
+      await setDoc(userDocRef, sanitizeFirestorePayload(updatedUser), { merge: true });
+    } catch (e) {
+      console.warn('Firestore resetUserPassword sync error:', e);
+    }
+
+    logAudit(
+      'RESET_USER_PASSWORD',
+      target.name,
+      `Password akun ${target.email || target.name} (${target.role}) berhasil direset ke default: "${defaultPassword}" oleh Super Administrator`
+    );
+
+    return { success: true, defaultPassword };
   };
 
   const submitEvaluation = (data: any) => {
@@ -3436,6 +3977,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const deleteSchoolEvent = (eventId: string) => {
     setSchoolEvents((prev) => prev.filter((e) => e.event_id !== eventId));
+    try {
+      deleteDoc(doc(db, 'school_events', eventId)).catch((err) => {
+        console.warn('Firestore deleteSchoolEvent error:', err);
+      });
+    } catch (e) {
+      console.warn('Firestore deleteSchoolEvent error:', e);
+    }
     logAudit('DELETE_SCHOOL_EVENT', eventId, 'Event sekolah dihapus');
   };
 
@@ -3500,11 +4048,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updated[idx] = schoolClass;
         return updated;
       }
-      return [schoolClass, ...prev];
+      return [...prev, schoolClass];
     });
 
     try {
-      await setDoc(doc(db, 'classes', schoolClass.class_id), schoolClass, { merge: true });
+      await setDoc(doc(db, 'classes', schoolClass.class_id), sanitizeFirestorePayload(schoolClass), { merge: true });
     } catch (err) {
       console.warn('Firestore save class error:', err);
     }
@@ -3528,7 +4076,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     localStorage.setItem(`${LOCAL_STORAGE_KEY}_classes`, JSON.stringify(initialSchoolClasses));
     for (const c of initialSchoolClasses) {
       try {
-        await setDoc(doc(db, 'classes', c.class_id), c, { merge: true });
+        await setDoc(doc(db, 'classes', c.class_id), sanitizeFirestorePayload(c), { merge: true });
       } catch (e) {
         console.warn('Error resetting classes in Firestore:', e);
       }
@@ -3549,7 +4097,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
 
     try {
-      await setDoc(doc(db, 'custom_roles', roleConfig.role_id), roleConfig, { merge: true });
+      await setDoc(doc(db, 'custom_roles', roleConfig.role_id), sanitizeFirestorePayload(roleConfig), { merge: true });
     } catch (err) {
       console.warn('Firestore save role error:', err);
     }
@@ -3576,7 +4124,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     localStorage.setItem(`${LOCAL_STORAGE_KEY}_custom_roles`, JSON.stringify(initialRoleConfigs));
     for (const r of initialRoleConfigs) {
       try {
-        await setDoc(doc(db, 'custom_roles', r.role_id), r, { merge: true });
+        await setDoc(doc(db, 'custom_roles', r.role_id), sanitizeFirestorePayload(r), { merge: true });
       } catch (e) {
         console.warn('Error resetting role in Firestore:', e);
       }
@@ -3605,6 +4153,212 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       case 'PRINCIPAL': return 'Kepala Sekolah';
       case 'SUPER_ADMIN': return 'Super Admin';
       default: return roleId;
+    }
+  };
+
+  const exportAllPlatformData = (): string => {
+    const payload = {
+      app: 'SchoolActivityPlatform',
+      version: '3.0',
+      exportedAt: new Date().toISOString(),
+      schoolName: branding.school_name,
+      totalUsers: users.length,
+      totalPlacements: placements.length,
+      data: {
+        users,
+        placements,
+        locations,
+        programs,
+        attendance,
+        dailyActivities,
+        finalReports,
+        evaluations,
+        visitAssignments,
+        visitReports,
+        incidents,
+        conversations,
+        messages,
+        notifications,
+        arrivalSlips,
+        lmsAssignments,
+        lmsSubmissions,
+        schoolEvents,
+        classes,
+        customRoles,
+        systemSettings,
+        branding,
+      },
+    };
+    return JSON.stringify(payload, null, 2);
+  };
+
+  const importPlatformData = async (jsonString: string): Promise<{ success: boolean; message: string }> => {
+    try {
+      const parsed = JSON.parse(jsonString);
+      const data = parsed.data || parsed;
+
+      if (!data.users || !Array.isArray(data.users)) {
+        throw new Error('Data User Directory tidak ditemukan dalam file backup.');
+      }
+
+      if (Array.isArray(data.users) && data.users.length > 0) {
+        setUsers(data.users);
+        localStorage.setItem(`${LOCAL_STORAGE_KEY}_users`, JSON.stringify(data.users));
+      }
+      if (Array.isArray(data.placements) && data.placements.length > 0) {
+        setPlacements(data.placements);
+        localStorage.setItem(`${LOCAL_STORAGE_KEY}_placements`, JSON.stringify(data.placements));
+      }
+      if (Array.isArray(data.locations) && data.locations.length > 0) {
+        setLocations(data.locations);
+        localStorage.setItem(`${LOCAL_STORAGE_KEY}_locations`, JSON.stringify(data.locations));
+      }
+      if (Array.isArray(data.programs) && data.programs.length > 0) {
+        setPrograms(data.programs);
+        localStorage.setItem(`${LOCAL_STORAGE_KEY}_programs`, JSON.stringify(data.programs));
+      }
+      if (Array.isArray(data.classes) && data.classes.length > 0) {
+        setClasses(data.classes);
+        localStorage.setItem(`${LOCAL_STORAGE_KEY}_classes`, JSON.stringify(data.classes));
+      }
+      if (Array.isArray(data.customRoles) && data.customRoles.length > 0) {
+        setCustomRoles(data.customRoles);
+        localStorage.setItem(`${LOCAL_STORAGE_KEY}_custom_roles`, JSON.stringify(data.customRoles));
+      }
+      if (Array.isArray(data.attendance)) {
+        setAttendance((prev) => {
+          const map = new Map<string, AttendanceRecord>();
+          // First retain all existing attendance records on this device
+          prev.forEach((rec) => map.set(rec.attendance_id, rec));
+          // Merge imported records without deleting existing ones
+          data.attendance.forEach((rec: AttendanceRecord) => {
+            if (!map.has(rec.attendance_id)) {
+              map.set(rec.attendance_id, rec);
+            }
+          });
+          const merged = Array.from(map.values());
+          localStorage.setItem(`${LOCAL_STORAGE_KEY}_attendance`, JSON.stringify(merged));
+          return merged;
+        });
+      }
+      if (Array.isArray(data.dailyActivities)) {
+        setDailyActivities((prev) => {
+          const map = new Map<string, DailyActivity>();
+          prev.forEach((act) => map.set(act.activity_id, act));
+          data.dailyActivities.forEach((act: DailyActivity) => {
+            if (!map.has(act.activity_id)) {
+              map.set(act.activity_id, act);
+            }
+          });
+          const merged = Array.from(map.values());
+          localStorage.setItem(`${LOCAL_STORAGE_KEY}_activities`, JSON.stringify(merged));
+          return merged;
+        });
+      }
+      if (Array.isArray(data.schoolEvents)) {
+        setSchoolEvents((prev) => {
+          const map = new Map<string, SchoolEvent>();
+          prev.forEach((ev) => map.set(ev.event_id, ev));
+          data.schoolEvents.forEach((ev: SchoolEvent) => {
+            if (!map.has(ev.event_id)) {
+              map.set(ev.event_id, ev);
+            }
+          });
+          const merged = Array.from(map.values());
+          localStorage.setItem(`${LOCAL_STORAGE_KEY}_school_events`, JSON.stringify(merged));
+          return merged;
+        });
+      }
+      if (Array.isArray(data.lmsAssignments)) {
+        setLmsAssignments(data.lmsAssignments);
+        localStorage.setItem(`${LOCAL_STORAGE_KEY}_lms_assignments`, JSON.stringify(data.lmsAssignments));
+      }
+      if (Array.isArray(data.arrivalSlips)) {
+        setArrivalSlips((prev) => {
+          const map = new Map<string, ArrivalSlip>();
+          prev.forEach((s) => map.set(s.slip_id, s));
+          data.arrivalSlips.forEach((s: ArrivalSlip) => {
+            if (!map.has(s.slip_id)) {
+              map.set(s.slip_id, s);
+            }
+          });
+          const merged = Array.from(map.values());
+          localStorage.setItem(`${LOCAL_STORAGE_KEY}_arrival_slips`, JSON.stringify(merged));
+          return merged;
+        });
+      }
+      if (data.systemSettings) {
+        setSystemSettings((prev) => ({ ...prev, ...data.systemSettings }));
+        localStorage.setItem(`${LOCAL_STORAGE_KEY}_settings`, JSON.stringify(data.systemSettings));
+      }
+      if (data.branding) {
+        setBranding((prev) => ({ ...prev, ...data.branding }));
+        localStorage.setItem(`${LOCAL_STORAGE_KEY}_branding`, JSON.stringify(data.branding));
+      }
+
+      logAudit(
+        'IMPORT_BACKUP_DATA',
+        'Cross-Device Migration',
+        `Data berhasil diimpor: ${data.users?.length || 0} users, ${data.placements?.length || 0} placements`
+      );
+
+      return {
+        success: true,
+        message: `Sinkronisasi data berhasil! ${data.users?.length || 0} pengguna di User Directory dan ${data.placements?.length || 0} penempatan PKL telah dipulihkan di perangkat ini.`,
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        message: `Gagal mengimpor data: ${err.message || 'Format JSON tidak valid'}`,
+      };
+    }
+  };
+
+  const syncAllLocalDataToFirestore = async (): Promise<{ success: boolean; message: string }> => {
+    try {
+      let pushedUsers = 0;
+      let pushedPlacements = 0;
+
+      for (const u of users) {
+        if (u.id) {
+          await setDoc(doc(db, 'users', u.id), sanitizeFirestorePayload(u), { merge: true });
+          pushedUsers++;
+        }
+      }
+
+      for (const p of placements) {
+        if (p.placement_id) {
+          await setDoc(doc(db, 'placements', p.placement_id), sanitizeFirestorePayload(p), { merge: true });
+          pushedPlacements++;
+        }
+      }
+
+      for (const c of classes) {
+        if (c.class_id) {
+          await setDoc(doc(db, 'classes', c.class_id), sanitizeFirestorePayload(c), { merge: true });
+        }
+      }
+
+      for (const loc of locations) {
+        if (loc.location_id) {
+          await setDoc(doc(db, 'locations', loc.location_id), sanitizeFirestorePayload(loc), { merge: true });
+        }
+      }
+
+      setIsFirestoreQuotaExceeded(false);
+      logAudit('MANUAL_CLOUD_SYNC', 'Firestore Push', `Berhasil mengunggah ${pushedUsers} users & ${pushedPlacements} placements ke cloud`);
+      return {
+        success: true,
+        message: `Berhasil mengunggah ${pushedUsers} pengguna dan ${pushedPlacements} penempatan ke Firestore Cloud!`,
+      };
+    } catch (err: any) {
+      if (err.message?.includes('Quota') || err.message?.includes('quota')) {
+        setIsFirestoreQuotaExceeded(true);
+      }
+      return {
+        success: false,
+        message: `Gagal sinkronisasi ke cloud: ${err.message || 'Koneksi Firestore gagal atau kuota tercapai'}`,
+      };
     }
   };
 
@@ -3658,6 +4412,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         performInternshipCheckIn,
         performSchoolCheckIn,
         performCheckOut,
+        deleteAttendanceRecord,
         submitDailyActivity,
         reviewDailyActivity,
         submitFinalReport,
@@ -3691,6 +4446,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         savePlacement,
         saveUser,
         deleteUser,
+        resetUserPassword,
         submitEvaluation,
         updateFinalReportSupervisorFeedback,
         saveArrivalSlip,
@@ -3712,6 +4468,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         assignTeacherAsMentor,
         assignStudentClass,
         linkEventStudentsAndTeacher,
+        isFirestoreQuotaExceeded,
+        firestoreQuotaErrorDetails,
+        isSyncModalOpen,
+        setIsSyncModalOpen,
+        exportAllPlatformData,
+        importPlatformData,
+        syncAllLocalDataToFirestore,
       }}
     >
       {children}

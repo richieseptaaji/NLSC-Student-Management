@@ -35,6 +35,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ onNavigateTa
 
   const [isCheckInOpen, setIsCheckInOpen] = useState(false);
   const [checkInContext, setCheckInContext] = useState<'INTERNSHIP' | 'SCHOOL_DAILY'>('INTERNSHIP');
+  const [checkInMode, setCheckInMode] = useState<'CHECK_IN' | 'CHECK_OUT'>('CHECK_IN');
 
   const todayStr = new Date().toISOString().slice(0, 10);
 
@@ -55,6 +56,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ onNavigateTa
 
   // Check today's check-in status
   const checkedInInternshipToday = internshipAttendance.find((a) => a.date === todayStr && a.status === 'PRESENT');
+  const checkedOutInternshipToday = Boolean(checkedInInternshipToday?.check_out_time);
   const checkedInSchoolToday = schoolAttendance.find((a) => a.date === todayStr && a.status === 'PRESENT');
 
   return (
@@ -75,16 +77,29 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ onNavigateTa
             </p>
           </div>
 
-          {/* Big Primary Action: [ CHECK IN ] */}
+          {/* Big Primary Action: [ CHECK IN / CHECK OUT ] */}
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
             <button
               onClick={() => {
                 setCheckInContext('INTERNSHIP');
+                if (checkedInInternshipToday && !checkedOutInternshipToday) {
+                  setCheckInMode('CHECK_OUT');
+                } else {
+                  setCheckInMode('CHECK_IN');
+                }
                 setIsCheckInOpen(true);
               }}
               className="px-6 py-4 rounded-2xl bg-white hover:bg-teal-50 text-teal-900 font-extrabold text-sm shadow-xl hover:scale-102 transition-all flex items-center justify-center gap-3 cursor-pointer group"
             >
-              <div className="p-2 rounded-xl bg-teal-100 text-teal-800 group-hover:bg-teal-200 transition">
+              <div
+                className={`p-2 rounded-xl transition ${
+                  checkedInInternshipToday && !checkedOutInternshipToday
+                    ? 'bg-amber-100 text-amber-800 group-hover:bg-amber-200'
+                    : checkedOutInternshipToday
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : 'bg-teal-100 text-teal-800 group-hover:bg-teal-200'
+                }`}
+              >
                 <CalendarCheck className="w-5 h-5" />
               </div>
               <div className="text-left">
@@ -92,7 +107,11 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ onNavigateTa
                   Quick Attendance
                 </div>
                 <div className="text-base font-black">
-                  {checkedInInternshipToday ? 'CHECKED IN TODAY ✓' : '[ CHECK IN NOW ]'}
+                  {checkedOutInternshipToday
+                    ? 'COMPLETED TODAY ✓'
+                    : checkedInInternshipToday
+                    ? '[ CHECK OUT NOW ]'
+                    : '[ CHECK IN NOW ]'}
                 </div>
               </div>
             </button>
@@ -203,81 +222,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ onNavigateTa
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          {/* Card 1: Internship Program */}
-          {placement ? (
-            <div className="rounded-2xl bg-white border border-slate-200 p-6 shadow-2xs space-y-4 relative overflow-hidden">
-              <div className="flex items-start justify-between gap-4">
-                <div className="flex items-center gap-3">
-                  <div className="p-3 rounded-xl bg-blue-50 text-blue-700">
-                    <Briefcase className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <span className="text-[10px] font-bold tracking-wider px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 uppercase">
-                      Internship Program
-                    </span>
-                    <h4 className="text-base font-bold text-slate-900 mt-1">{placement.program_name}</h4>
-                  </div>
-                </div>
-
-                <StatusBadge
-                  status={checkedInInternshipToday ? 'PRESENT' : 'NOT YET'}
-                  type="attendance"
-                  label={checkedInInternshipToday ? 'Checked In Today' : 'Not Checked In'}
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3 py-2 text-xs border-y border-slate-100">
-                <div>
-                  <p className="text-slate-400 text-[10px] uppercase font-bold">Host Company</p>
-                  <p className="font-bold text-slate-900 mt-0.5">{placement.host_name}</p>
-                  <p className="text-slate-500 text-[11px]">{placement.position}</p>
-                </div>
-                <div>
-                  <p className="text-slate-400 text-[10px] uppercase font-bold">Workplace Location</p>
-                  <p className="font-semibold text-slate-800 mt-0.5 truncate">{hostLocation?.location_name || 'Assigned HQ'}</p>
-                  <p className="text-slate-500 text-[11px]">Radius Limit: {hostLocation?.radius_meters || 1000}m</p>
-                </div>
-                <div>
-                  <p className="text-slate-400 text-[10px] uppercase font-bold">Host Supervisor</p>
-                  <p className="font-semibold text-slate-800 mt-0.5">{placement.host_supervisor_name}</p>
-                  <p className="text-slate-500 text-[11px]">{placement.host_supervisor_email}</p>
-                </div>
-                <div>
-                  <p className="text-slate-400 text-[10px] uppercase font-bold">Teacher Mentor</p>
-                  <p className="font-semibold text-slate-800 mt-0.5">{placement.teacher_mentor_name}</p>
-                  <p className="text-slate-500 text-[11px]">{placement.teacher_mentor_email}</p>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between pt-1">
-                <button
-                  onClick={() => onNavigateTab('internship')}
-                  className="text-xs text-teal-700 font-bold hover:underline flex items-center gap-1"
-                >
-                  <span>View Placement Details</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-
-                <button
-                  onClick={() => {
-                    setCheckInContext('INTERNSHIP');
-                    setIsCheckInOpen(true);
-                  }}
-                  className="px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-bold text-xs shadow-xs transition"
-                >
-                  Internship GPS Check-In
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="rounded-2xl bg-white border border-slate-200 p-6 shadow-2xs flex flex-col items-center justify-center text-center text-slate-400 py-10">
-              <Briefcase className="w-8 h-8 opacity-40 mb-2" />
-              <p className="text-xs font-semibold text-slate-600">No active internship placement assigned.</p>
-              <p className="text-[11px] text-slate-400 mt-0.5">Please contact your School Administrator or Teacher Mentor.</p>
-            </div>
-          )}
-
-          {/* Card 2: School Daily Activity */}
+          {/* Card 1 (Left / First): School Daily Activity */}
           <div className="rounded-2xl bg-white border border-slate-200 p-6 shadow-2xs space-y-4 relative overflow-hidden">
             <div className="flex items-start justify-between gap-4">
               <div className="flex items-center gap-3">
@@ -341,12 +286,111 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ onNavigateTa
                   setCheckInContext('SCHOOL_DAILY');
                   setIsCheckInOpen(true);
                 }}
-                className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs shadow-xs transition"
+                className="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs shadow-xs transition"
               >
                 Direct Campus Check-In
               </button>
             </div>
           </div>
+
+          {/* Card 2 (Right / Second): Internship Program */}
+          {placement ? (
+            <div className="rounded-2xl bg-white border border-slate-200 p-6 shadow-2xs space-y-4 relative overflow-hidden">
+              <div className="flex items-start justify-between gap-4">
+                <div className="flex items-center gap-3">
+                  <div className="p-3 rounded-xl bg-blue-50 text-blue-700">
+                    <Briefcase className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <span className="text-[10px] font-bold tracking-wider px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 uppercase">
+                      Internship Program
+                    </span>
+                    <h4 className="text-base font-bold text-slate-900 mt-1">{placement.program_name}</h4>
+                  </div>
+                </div>
+
+                <StatusBadge
+                  status={checkedInInternshipToday ? 'PRESENT' : 'NOT YET'}
+                  type="attendance"
+                  label={checkedInInternshipToday ? 'Checked In Today' : 'Not Checked In'}
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 py-2 text-xs border-y border-slate-100">
+                <div>
+                  <p className="text-slate-400 text-[10px] uppercase font-bold">Host Company</p>
+                  <p className="font-bold text-slate-900 mt-0.5">{placement.host_name}</p>
+                  <p className="text-slate-500 text-[11px]">{placement.position}</p>
+                </div>
+                <div>
+                  <p className="text-slate-400 text-[10px] uppercase font-bold">Workplace Location</p>
+                  <p className="font-semibold text-slate-800 mt-0.5 truncate">{hostLocation?.location_name || 'Assigned HQ'}</p>
+                  <p className="text-slate-500 text-[11px]">Radius Limit: {hostLocation?.radius_meters || 1000}m</p>
+                </div>
+                <div>
+                  <p className="text-slate-400 text-[10px] uppercase font-bold">Host Supervisor</p>
+                  <p className="font-semibold text-slate-800 mt-0.5">{placement.host_supervisor_name}</p>
+                  <p className="text-slate-500 text-[11px]">{placement.host_supervisor_email}</p>
+                </div>
+                <div>
+                  <p className="text-slate-400 text-[10px] uppercase font-bold">Teacher Mentor</p>
+                  <p className="font-semibold text-slate-800 mt-0.5">{placement.teacher_mentor_name}</p>
+                  <p className="text-slate-500 text-[11px]">{placement.teacher_mentor_email}</p>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between pt-1">
+                <button
+                  onClick={() => onNavigateTab('internship')}
+                  className="text-xs text-blue-700 font-bold hover:underline flex items-center gap-1"
+                >
+                  <span>View Placement Details</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+
+                {checkedInInternshipToday && !checkedOutInternshipToday ? (
+                  <button
+                    onClick={() => {
+                      setCheckInContext('INTERNSHIP');
+                      setCheckInMode('CHECK_OUT');
+                      setIsCheckInOpen(true);
+                    }}
+                    className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs shadow-xs transition"
+                  >
+                    Presensi Pulang (Check-Out)
+                  </button>
+                ) : checkedOutInternshipToday ? (
+                  <button
+                    onClick={() => {
+                      setCheckInContext('INTERNSHIP');
+                      setCheckInMode('CHECK_OUT');
+                      setIsCheckInOpen(true);
+                    }}
+                    className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-xs transition"
+                  >
+                    Presensi Lengkap ✓
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => {
+                      setCheckInContext('INTERNSHIP');
+                      setCheckInMode('CHECK_IN');
+                      setIsCheckInOpen(true);
+                    }}
+                    className="px-4 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-bold text-xs shadow-xs transition"
+                  >
+                    Internship GPS Check-In
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-2xl bg-white border border-slate-200 p-6 shadow-2xs flex flex-col items-center justify-center text-center text-slate-400 py-10">
+              <Briefcase className="w-8 h-8 opacity-40 mb-2" />
+              <p className="text-xs font-semibold text-slate-600">No active internship placement assigned.</p>
+              <p className="text-[11px] text-slate-400 mt-0.5">Please contact your School Administrator or Teacher Mentor.</p>
+            </div>
+          )}
         </div>
       </div>
 
@@ -393,11 +437,12 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ onNavigateTa
         )}
       </div>
 
-      {/* Check-In Modal */}
+      {/* Check-In / Check-Out Modal */}
       <AttendanceCheckInModal
         isOpen={isCheckInOpen}
         onClose={() => setIsCheckInOpen(false)}
         defaultContext={checkInContext}
+        initialMode={checkInMode}
       />
     </div>
   );

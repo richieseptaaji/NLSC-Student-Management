@@ -129,28 +129,50 @@ export const AttendanceHistoryTable: React.FC<AttendanceHistoryTableProps> = ({
     },
     {
       key: 'photo',
-      header: 'Photo',
-      render: (r) =>
-        r.photo_url ? (
-          <button
-            type="button"
-            onClick={() => setSelectedPhoto(r.photo_url!)}
-            className="group relative w-10 h-10 rounded-lg overflow-hidden border border-slate-200 hover:ring-2 hover:ring-teal-500 transition"
-            title="View verification photo"
-          >
-            <img
-              src={r.photo_url}
-              alt="Verification evidence"
-              referrerPolicy="no-referrer"
-              className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-            />
-            <div className="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
-              <Camera className="w-3.5 h-3.5 text-white" />
-            </div>
-          </button>
-        ) : (
-          <span className="text-[11px] text-slate-400 italic">No photo</span>
-        ),
+      header: 'Photos (In / Out)',
+      render: (r) => (
+        <div className="flex items-center gap-1.5">
+          {r.photo_url ? (
+            <button
+              type="button"
+              onClick={() => setSelectedPhoto(r.photo_url!)}
+              className="group relative w-10 h-10 rounded-lg overflow-hidden border border-slate-200 hover:ring-2 hover:ring-teal-500 transition"
+              title="Foto Masuk (Check-In)"
+            >
+              <img
+                src={r.photo_url}
+                alt="Foto Masuk"
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+              />
+              <span className="absolute bottom-0 inset-x-0 bg-black/60 text-[9px] font-bold text-white text-center leading-tight py-0.5">
+                IN
+              </span>
+            </button>
+          ) : (
+            <span className="text-[10px] text-slate-400 italic">No photo</span>
+          )}
+
+          {r.check_out_photo_url && (
+            <button
+              type="button"
+              onClick={() => setSelectedPhoto(r.check_out_photo_url!)}
+              className="group relative w-10 h-10 rounded-lg overflow-hidden border border-slate-200 hover:ring-2 hover:ring-amber-500 transition"
+              title="Foto Pulang (Check-Out)"
+            >
+              <img
+                src={r.check_out_photo_url}
+                alt="Foto Pulang"
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+              />
+              <span className="absolute bottom-0 inset-x-0 bg-amber-950/80 text-[9px] font-bold text-amber-200 text-center leading-tight py-0.5">
+                OUT
+              </span>
+            </button>
+          )}
+        </div>
+      ),
     },
   ];
 
